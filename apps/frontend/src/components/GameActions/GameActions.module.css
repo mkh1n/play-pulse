@@ -1,0 +1,376 @@
+/* Контейнер действий */
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--game-actions-gap);
+  padding: var(--game-actions-padding);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+}
+
+/* Секция рейтинга */
+.ratingSection {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-secondary);
+  border-radius: var(--radius-md);
+}
+
+/* Кнопки действий */
+.actionButtons {
+  display: flex;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.actionButton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-sm);
+  box-sizing: border-box;
+  justify-content: space-evenly;
+  width: 31%;
+  padding: var(--spacing-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--game-actions-button-radius);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.actionButton:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  transform: translateY(-2px);
+}
+
+.actionButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.buttonIcon {
+  font-size: var(--font-size-lg);
+  filter: grayscale(0.3);
+  transition: filter var(--transition-fast);
+}
+
+.actionButton:hover .buttonIcon {
+  filter: grayscale(0);
+}
+
+/* Состояния кнопок */
+.liked {
+  background: var(--success);
+  border-color: var(--success);
+  color: white;
+}
+
+.disliked {
+  background: var(--error);
+  border-color: var(--error);
+  color: white;
+}
+
+.inWishlist {
+  background: var(--accent-gradient);
+  border-color: transparent;
+  color: white;
+}
+
+/* Секция статусов */
+.statusSection,
+.purchaseSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.statusSection h4,
+.purchaseSection h4 {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text-secondary);
+}
+
+.statusButtons,
+.purchaseButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.statusButton,
+.purchaseButton {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  font-size: var(--game-actions-status-size);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.statusButton:hover,
+.purchaseButton:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.statusButton:disabled,
+.purchaseButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.statusIcon,
+.purchaseIcon {
+  font-size: var(--font-size-md);
+}
+
+/* Активные состояния */
+.activeStatus,
+.activePurchase {
+  background: var(--accent-gradient);
+  border-color: transparent;
+  color: white;
+}
+
+/* Компактная версия */
+.compactActions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm);
+}
+
+.compactButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  position: relative;
+}
+
+.compactButton:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  transform: scale(1.1);
+}
+
+.compactButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.activeLike {
+  background: var(--success);
+  border-color: var(--success);
+  color: white;
+}
+
+.activeWishlist {
+  background: var(--accent-gradient);
+  border-color: transparent;
+  color: white;
+}
+
+.activeDot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  background: var(--error);
+  border: 2px solid var(--bg-primary);
+  border-radius: var(--radius-full);
+  animation: pulse 1.5s infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.2); opacity: 0.7; }
+}
+
+/* Адаптивность */
+@media (max-width: 768px) {
+  .actions {
+    padding: var(--spacing-md);
+    gap: var(--spacing-sm);
+  }
+  
+  .actionButtons {
+    justify-content: center;
+  }
+  
+  .actionButton {
+    flex: 1;
+    justify-content: center;
+    font-size: var(--font-size-sm);
+  }
+  
+  .statusButtons,
+  .purchaseButtons {
+    justify-content: center;
+  }
+  
+  .statusButton,
+  .purchaseButton {
+    font-size: var(--font-size-xs);
+    padding: var(--spacing-xs);
+  }
+}
+
+/* Доступность */
+.actionButton:focus-visible,
+.statusButton:focus-visible,
+.purchaseButton:focus-visible,
+.compactButton:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+/* Скелетон для полной версии */
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 20px;
+  background: #f5f5f5;
+  border-radius: 12px;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+.skeletonRating {
+  width: 200px;
+  height: 40px;
+  background: #e0e0e0;
+  border-radius: 8px;
+}
+
+.skeletonButtons {
+  display: flex;
+  gap: 12px;
+}
+
+.skeletonStatus {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.skeletonPurchase {
+  display: flex;
+  gap: 12px;
+}
+
+.skeletonButton {
+  width: 80px;
+  height: 40px;
+  background: #e0e0e0;
+  border-radius: 8px;
+}
+
+/* Скелетон для компактной версии */
+.skeletonCompact {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.skeletonCompact .skeletonButton {
+  width: 36px;
+  height: 36px;
+  background: #e0e0e0;
+  border-radius: 8px;
+}
+
+/* Анимация пульсации */
+@keyframes pulse {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.compactCardActions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.compactTopRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compactBottomRow {
+  display: flex;
+  gap: 8px;
+}
+
+.compactSelect {
+  background: #1e1e1e;
+  border: 1px solid #333;
+  color: white;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.compactButton {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: none;
+  background: #252525;
+  cursor: pointer;
+  transition: 0.2s;
+  font-size: 16px;
+}
+
+.compactButton:hover {
+  transform: scale(1.05);
+}
+
+.activeLike {
+  background: #1f6f3d;
+}
+
+.activeDislike {
+  background: #7a2222;
+}
+
+.activeWishlist {
+  background: #7c3aed;
+}

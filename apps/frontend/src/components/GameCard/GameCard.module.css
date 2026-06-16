@@ -1,0 +1,116 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  width: calc(25% - var(--spacing-lg));
+  background-color: var(--bg-secondary);
+  border: 1.2px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-sizing: border-box;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition: filter var(--transition-fast);
+  cursor: pointer;
+  height: -webkit-fill-available;
+  text-decoration: none;
+}
+
+.card:hover {
+  filter: brightness(0.7);
+}
+
+.movieCard:hover {
+  filter: brightness(0.7);
+  scale: 1.02;
+}
+
+.imageContainer {
+  position: relative;
+  aspect-ratio: var(--aspect-ratio-video);
+  width: 100%;
+  height: 180px;
+  overflow: hidden;
+}
+.imageContainer img{
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%);
+   width: 100%;
+  height: auto;
+  object-fit: cover;
+}
+.content {
+  padding: var(--spacing-md);
+  color: var(--text-primary);
+  display: flex;
+  justify-content: space-between;
+  flex-direction: column;
+}
+.contentInner{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.content h3 {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  margin: 0;
+}
+
+.background_image {
+  border-radius: var(--radius-md);
+  aspect-ratio: var(--aspect-ratio-video);
+  background-color: var(--border-color);
+  transition: transform var(--transition-normal);
+  width: 100%;
+  object-fit: cover;
+}
+
+.info {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.delimiter {
+  color: var(--text-muted);
+}
+
+.starIcon {
+  height: 20px;
+  width: 20px;
+  filter: invert(60%) sepia(79%) saturate(1142%) hue-rotate(346deg) brightness(93%) contrast(99%);
+}
+
+.rating {
+  font-weight: var(--font-weight-semibold);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-size-md);
+}
+.averagePrice{
+  margin-top: 10px;
+  font-weight: bold;
+  font-size: var(--font-size-xl);
+}
+
+/* Адаптивность */
+@media (max-width: 1200px) {
+  .card {
+    width: calc(33.3333333% - var(--spacing-lg));
+  }
+}
+
+@media (max-width: 784px) {
+  .card {
+    width: 100%;
+  }
+}
+
+/* Ховер-эффекты для доступности */
+.card:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}

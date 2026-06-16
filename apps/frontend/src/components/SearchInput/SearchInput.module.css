@@ -1,0 +1,57 @@
+.inputHolder {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--search-padding);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--search-radius);
+  transition: all var(--transition-fast);
+}
+
+.inputHolder:hover,
+.inputHolder:focus-within {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--border-glow);
+}
+
+.image {
+  width: var(--star-size);
+  height: var(--star-size);
+  filter: invert(1);
+  flex-shrink: 0;
+}
+
+#input {
+  flex: 1;
+  height: var(--search-height);
+  padding: 0 var(--spacing-sm);
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+  font-family: inherit;
+  border-radius: calc(var(--search-radius));
+}
+
+#input::placeholder {
+  color: var(--text-muted);
+}
+
+#input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Адаптивность */
+@media (max-width: 768px) {
+  .inputHolder {
+    padding: var(--spacing-sm);
+  }
+  
+  #input {
+    font-size: var(--font-size-sm);
+  }
+}
+

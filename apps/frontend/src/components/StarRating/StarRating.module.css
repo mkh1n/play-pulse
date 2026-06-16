@@ -1,0 +1,311 @@
+/* components/StarRating/StarRating.module.css */
+
+/* ==================== БЛОК РЕЙТИНГА ==================== */
+.ratingBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: var(--spacing-md);
+  position: relative;
+  width: 100%;
+}
+
+/* ==================== ВЫПАДАЮЩАЯ ПАНЕЛЬ ==================== */
+.ratingHolder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+  padding: var(--spacing-md);
+  background-color: var(--bg-secondary);
+  border-radius: var(--radius-md);
+  position: absolute;
+  top: 100%;
+  z-index: var(--z-modal);
+  min-width: 370px;
+  margin-top: var(--spacing-md);
+  animation: fadeIn var(--transition-fast) ease-out;
+  border: 1.4px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+  right: 0;
+}
+
+/* ==================== ЗАГОЛОВОК ==================== */
+.ratingHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: var(--spacing-sm);
+}
+
+.ratingTitle {
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-md);
+  color: var(--text-primary);
+  margin: 0;
+}
+
+/* ==================== КНОПКА ЗАКРЫТИЯ ==================== */
+.closeButton {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: var(--font-size-xl);
+  cursor: pointer;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  transition: all var(--transition-fast);
+  padding: 0;
+  line-height: 1;
+}
+
+.closeButton:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-tertiary);
+}
+
+/* ==================== РЯД ЗВЁЗД ==================== */
+.starsRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-xs);
+  flex-wrap: wrap;
+}
+
+.starWrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.starWrapper button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.starInner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ==================== ЦВЕТА ЗВЁЗД ==================== */
+/* Активная звезда (заполненная) */
+.ratingFillIcon {
+  filter: invert(96%) sepia(33%) saturate(7334%) hue-rotate(356deg) brightness(104%) contrast(107%) !important;
+  /* Можно заменить на: color: var(--warning); если используете SVG */
+}
+
+/* Неактивная звезда (пустая) */
+.ratingEmptyIcon {
+  filter: invert(96%) sepia(70%) saturate(1385%) hue-rotate(324deg) brightness(72%) contrast(84%) !important;
+  /* Можно заменить на: color: var(--text-muted); если используете SVG */
+}
+
+/* Базовый цвет звезды */
+.ratingStar {
+  filter: invert(18%) sepia(1%) saturate(3902%) hue-rotate(316deg) brightness(94%) contrast(85%);
+  transition: filter var(--transition-fast), transform var(--transition-fast);
+}
+
+/* При наведении */
+.starWrapper:hover .ratingStar {
+  filter: invert(100%) sepia(24%) saturate(5925%) hue-rotate(312deg) brightness(111%) contrast(109%);
+  transform: scale(1.1);
+}
+
+/* Активная звезда */
+.ratingStar.active {
+  filter: invert(96%) sepia(33%) saturate(7334%) hue-rotate(356deg) brightness(104%) contrast(107%) !important;
+}
+
+/* Сброс активных звёзд после текущей при наведении */
+.starWrapper:hover ~ .starWrapper .ratingStar {
+  filter: invert(18%) sepia(1%) saturate(3902%) hue-rotate(316deg) brightness(94%) contrast(85%);
+}
+
+/* При наведении делаем активными все звезды до текущей */
+.starWrapper:hover .ratingStar.active,
+.starWrapper:hover ~ .starWrapper .ratingStar.active {
+  filter: invert(96%) sepia(33%) saturate(7334%) hue-rotate(356deg) brightness(104%) contrast(107%) !important;
+}
+
+/* ==================== ПОДВАЛ ==================== */
+.ratingFooter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border-color);
+}
+
+/* ==================== КНОПКА УДАЛЕНИЯ ==================== */
+.removeRatingBtn {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: var(--spacing-xs) var(--spacing-md);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  font-family: inherit;
+  width: 100%;
+}
+
+.removeRatingBtn:hover {
+  background-color: var(--text-muted);
+}
+
+/* ==================== ПОДСКАЗКИ ==================== */
+.hint {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  text-align: center;
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hoverHint {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.currentHint {
+  color: var(--text-secondary);
+}
+
+/* ==================== АНИМАЦИИ ==================== */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ==================== КНОПКА РЕЙТИНГА ==================== */
+.ratingBtn {
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1.2px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-weight: var(--font-weight-medium);
+  transition: all var(--transition-fast);
+  width: 100%;
+  text-align: center;
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  min-height: 40px;
+}
+
+.ratingBtn:hover {
+  background-color: var(--bg-tertiary);
+  border-color: var(--accent-primary);
+}
+
+.ratingBtn.rated {
+  background-color: var(--bg-tertiary);
+  border-color: var(--accent-primary);
+}
+
+.ratingBtn.rated:hover {
+  background-color: var(--bg-card);
+  border-color: var(--accent-secondary);
+}
+
+.ratingBtn.loading {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.loadingText {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* ==================== КОНТЕНТ КНОПКИ ==================== */
+.ratedContent {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.unratedContent {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.ratingIcon {
+  flex-shrink: 0;
+}
+
+.ratingLabel {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+}
+
+.ratingValue {
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--warning);
+}
+
+/* ==================== АДАПТИВНОСТЬ ==================== */
+@media (max-width: 784px) {
+  .ratingHolder {
+    min-width: unset;
+    width: 100%;
+    left: 0;
+    right: 0;
+  }
+}
+
+/* ==================== ДОСТУПНОСТЬ ==================== */
+.closeButton:focus-visible,
+.removeRatingBtn:focus-visible,
+.ratingBtn:focus-visible,
+.starWrapper:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.compact .ratingBtn {
+  padding: 6px 8px;
+  min-height: 34px;
+  border-radius: 10px;
+}
+
+.compact .ratingHolder {
+  padding: 12px;
+  width: 260px;
+}
+
+.compact .ratingTitle {
+  font-size: 14px;
+}
+
+.compact .starsRow {
+  gap: 2px;
+}

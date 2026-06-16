@@ -1,0 +1,13 @@
+{
+  "scripts": {
+    "dev": "concurrently --names \"BACKEND,FRONTEND\" \"node scripts/run-backend-dev.js\" \"node scripts/wait-for-port.js 127.0.0.1 3001 --timeout 300000 -- npm --prefix apps/frontend run dev\"",
+    "dev:backend": "node scripts/run-backend-dev.js",
+    "dev:frontend": "node scripts/wait-for-port.js 127.0.0.1 3001 --timeout 300000 -- npm --prefix apps/frontend run dev"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  },
+  "dependencies": {
+    "p-limit": "^7.3.0"
+  }
+}
