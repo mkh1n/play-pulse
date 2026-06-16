@@ -118,6 +118,84 @@ interface ApiResponse {
   games: RawGame[];
 }
 
+const PROFILE_METADATA_LIMIT = 12;
+const PROFILE_METADATA_CONCURRENCY = 3;
+const PROFILE_METADATA_TIMEOUT_MS = 5000;
+
+async function fetchGameMetadata(
+  gameId: number,
+) {
+  const controller =
+    new AbortController();
+
+  const timeoutId = setTimeout(
+    () => controller.abort(),
+    PROFILE_METADATA_TIMEOUT_MS,
+  );
+
+  try {
+    const response = await fetch(
+      `/api/games/${gameId}?includeScreenshots=false`,
+      {
+        signal:
+          controller.signal,
+      },
+    );
+
+    if (!response.ok) {
+      return null;
+    }
+
+    return await response.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function fetchProfileMetadata(
+  games: Game[],
+) {
+  const queue = games.slice(
+    0,
+    PROFILE_METADATA_LIMIT,
+  );
+
+  const results: any[] = [];
+  let nextIndex = 0;
+
+  async function worker() {
+    while (
+      nextIndex < queue.length
+    ) {
+      const game =
+        queue[nextIndex];
+      nextIndex += 1;
+
+      results.push(
+        await fetchGameMetadata(
+          game.id,
+        ),
+      );
+    }
+  }
+
+  const workerCount = Math.min(
+    PROFILE_METADATA_CONCURRENCY,
+    queue.length,
+  );
+
+  await Promise.all(
+    Array.from(
+      { length: workerCount },
+      () => worker(),
+    ),
+  );
+
+  return results;
+}
+
 export default function ProfilePage() {
   const {
     user,
@@ -330,27 +408,8 @@ export default function ProfilePage() {
         if (
           missingMetadataGames.length
         ) {
-          Promise.all(
-            missingMetadataGames.map(
-              async (game) => {
-                try {
-                  const response =
-                    await fetch(
-                      `/api/games/${game.id}`,
-                    );
-
-                  if (
-                    !response.ok
-                  ) {
-                    return null;
-                  }
-
-                  return await response.json();
-                } catch {
-                  return null;
-                }
-              },
-            ),
+          fetchProfileMetadata(
+            missingMetadataGames,
           ).then((results) => {
             setGames(
               (prev) =>

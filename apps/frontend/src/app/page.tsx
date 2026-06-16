@@ -32,10 +32,10 @@ export default function HomePage() {
           indieRes,
           newsRes,
         ] = await Promise.all([
-          fetch("/api/games?ordering=-rating&page_size=6"),
-          fetch("/api/games?genres=action&page_size=6"),
-          fetch("/api/games?genres=role-playing-games-rpg&page_size=6"),
-          fetch("/api/games?genres=indie&page_size=6"),
+          fetch("/api/games?ordering=-rating&page_size=8"),
+          fetch("/api/games?genres=action&page_size=8"),
+          fetch("/api/games?genres=role-playing-games-rpg&page_size=8"),
+          fetch("/api/games?genres=indie&page_size=8"),
           fetch("/api/news/rss"),
         ]);
 

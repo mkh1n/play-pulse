@@ -367,7 +367,9 @@ TOOLBAR
     border-color 0.2s ease,
     background 0.2s ease;
 }
-
+.select option{
+  background-color: black
+}
 .select:hover,
 .select:focus {
   border-color:

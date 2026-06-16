@@ -9,8 +9,13 @@ export async function GET(
     const { id } = await params;
     
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+    const backendUrl = new URL(`${apiUrl}/games/${id}`);
+
+    request.nextUrl.searchParams.forEach((value, key) => {
+      backendUrl.searchParams.set(key, value);
+    });
     
-    const response = await fetch(`${apiUrl}/games/${id}`, {
+    const response = await fetch(backendUrl.toString(), {
       headers: {
         'Accept': 'application/json',
       },

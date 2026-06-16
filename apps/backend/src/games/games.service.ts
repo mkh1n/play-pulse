@@ -29,7 +29,35 @@ export class GamesService {
     private readonly supabaseService: SupabaseService,
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
-  ) {}
+  ) { }
+
+  private withTimeout<T>(
+    promise: PromiseLike<T>,
+    timeoutMs: number,
+    label: string,
+  ): Promise<T> {
+    let timeoutId: NodeJS.Timeout;
+
+    const timeoutPromise =
+      new Promise<T>((_, reject) => {
+        timeoutId = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `${label} timed out after ${timeoutMs}ms`,
+              ),
+            ),
+          timeoutMs,
+        );
+      });
+
+    return Promise.race([
+      Promise.resolve(promise),
+      timeoutPromise,
+    ]).finally(() =>
+      clearTimeout(timeoutId),
+    );
+  }
 
   // ============================================================================
   // GET GAMES
@@ -98,6 +126,10 @@ export class GamesService {
       )
         ? response.results
         : [];
+
+      void this.cacheRawgGames(
+        rawGames,
+      );
 
       const processedGames =
         this.processGamesForQuality(
@@ -186,30 +218,107 @@ export class GamesService {
 
   async getGameData(
     gameId: number,
+    includeScreenshots: boolean = true,
   ) {
     try {
       this.logger.debug(
         `[getGameData] ${gameId}`,
       );
 
+      if (!includeScreenshots) {
+        const cachedGame =
+          await this.getCachedGameById(
+            gameId,
+          );
+
+        if (cachedGame) {
+          return this.normalizeCachedGameData(
+            cachedGame,
+          );
+        }
+
+        const gameData =
+          await fetchFromRawgProxy(
+            this.httpService,
+            `games/${gameId}`,
+          );
+
+        return this.normalizeGameData(
+          gameData,
+          [],
+        );
+      }
+
       const [
-        gameData,
-        screenshotsData,
-      ] = await Promise.all([
+        gameDataResult,
+        screenshotsResult,
+      ] = await Promise.allSettled([
         fetchFromRawgProxy(
           this.httpService,
           `games/${gameId}`,
         ),
 
-        fetchFromRawgProxy(
-          this.httpService,
-          `games/${gameId}/screenshots`,
+        this.withTimeout(
+          fetchFromRawgProxy(
+            this.httpService,
+            `games/${gameId}/screenshots`,
+          ),
+          3000,
+          `Game screenshots ${gameId}`,
         ),
       ]);
 
-      const screenshots =
-        screenshotsData?.results ||
-        [];
+      if (
+        gameDataResult.status ===
+        'rejected'
+      ) {
+        throw gameDataResult.reason;
+      }
+
+      if (
+        screenshotsResult.status ===
+        'rejected'
+      ) {
+        this.logger.warn(
+          `[getGameData] screenshots failed for ${gameId}: ${screenshotsResult.reason
+            ?.message ||
+          screenshotsResult.reason
+          }`,
+        );
+      }
+
+      let screenshots =
+        screenshotsResult.status ===
+          'fulfilled'
+          ? screenshotsResult.value
+            ?.results || []
+          : [];
+
+      if (
+        !screenshots.length &&
+        screenshotsResult.status ===
+        'rejected'
+      ) {
+        const cachedGame =
+          await this.getCachedGameById(
+            gameId,
+          );
+
+        screenshots =
+          this.parseCachedArray(
+            cachedGame?.screenshots,
+          );
+      }
+
+      const gameData =
+        gameDataResult.value;
+
+      void this.cacheRawgGames([
+        {
+          ...gameData,
+          screenshots,
+        },
+      ]);
 
       return this.normalizeGameData(
         gameData,
@@ -219,6 +328,21 @@ export class GamesService {
       this.logger.error(
         `[getGameData] ${error.message}`,
       );
+
+      const cachedGame =
+        await this.getCachedGameById(
+          gameId,
+        );
+
+      if (cachedGame) {
+        this.logger.warn(
+          `[getGameData] RAWG failed for ${gameId}, using cached game data`,
+        );
+
+        return this.normalizeCachedGameData(
+          cachedGame,
+        );
+      }
 
       throw new Error(
         `Не удалось загрузить игру #${gameId}`,
@@ -257,9 +381,9 @@ export class GamesService {
         .sort((a, b) =>
           ordering === '-rating'
             ? b.hybridScore -
-              a.hybridScore
+            a.hybridScore
             : a.hybridScore -
-              b.hybridScore,
+            b.hybridScore,
         );
     }
 
@@ -302,7 +426,7 @@ export class GamesService {
 
     if (
       added <
-        this.MIN_ADDED_COUNT &&
+      this.MIN_ADDED_COUNT &&
       game.rating < 4.3
     ) {
       return false;
@@ -465,6 +589,223 @@ export class GamesService {
     };
   }
 
+  private async cacheRawgGames(
+    games: any[],
+  ) {
+    const payload = games
+      .filter(
+        (game) =>
+          game?.id &&
+          game?.name,
+      )
+      .map((game) => ({
+        rawg_id: game.id,
+        name: game.name,
+        slug: game.slug || null,
+        released:
+          game.released || null,
+        description:
+          game.description_raw ||
+          game.description ||
+          null,
+        description_raw:
+          game.description_raw ||
+          game.description ||
+          null,
+        background_image:
+          game.background_image ||
+          null,
+        website:
+          game.website || null,
+        reddit_url:
+          game.reddit_url || null,
+        metacritic_url:
+          game.metacritic_url ||
+          null,
+        rating:
+          game.rating || 0,
+        rating_top:
+          game.rating_top || 5,
+        metacritic:
+          game.metacritic || null,
+        playtime:
+          game.playtime || 0,
+        genres:
+          game.genres || [],
+        tags:
+          game.tags || [],
+        platforms:
+          game.platforms || [],
+        developers:
+          game.developers || [],
+        publishers:
+          game.publishers || [],
+        trailers:
+          game.trailers || [],
+        screenshots:
+          game.screenshots || [],
+        tba:
+          game.tba || false,
+        is_cached: true,
+        updated_at:
+          new Date().toISOString(),
+      }));
+
+    if (!payload.length) {
+      return;
+    }
+
+    try {
+      const client =
+        this.supabaseService.getClient?.();
+
+      if (!client) {
+        return;
+      }
+
+      const { error } =
+        await client
+          .from('games')
+          .upsert(payload, {
+            onConflict: 'rawg_id',
+            ignoreDuplicates: false,
+          });
+
+      if (error) {
+        this.logger.warn(
+          `[GamesCache] ${error.message}`,
+        );
+      }
+    } catch (error: any) {
+      this.logger.warn(
+        `[GamesCache] ${error.message}`,
+      );
+    }
+  }
+
+  private parseCachedArray(
+    value: any,
+  ): any[] {
+    if (Array.isArray(value)) {
+      return value;
+    }
+
+    if (typeof value === 'string') {
+      try {
+        const parsed =
+          JSON.parse(value);
+
+        return Array.isArray(parsed)
+          ? parsed
+          : [];
+      } catch {
+        return [];
+      }
+    }
+
+    return [];
+  }
+
+  private parseGenreIds(
+    value?: string,
+  ): number[] {
+    if (!value) {
+      return [];
+    }
+
+    return value
+      .split(',')
+      .map((id) => Number(id))
+      .filter((id) =>
+        Number.isFinite(id),
+      );
+  }
+
+  private normalizeCachedGameData(
+    gameData: any,
+  ) {
+    return {
+      id:
+        gameData.rawg_id ||
+        gameData.id,
+
+      slug: gameData.slug,
+
+      name: gameData.name,
+
+      released:
+        gameData.released,
+
+      tba: false,
+
+      background_image:
+        gameData.background_image,
+
+      description: null,
+
+      description_raw: null,
+
+      website: null,
+
+      reddit_url: null,
+
+      metacritic_url: null,
+
+      rating:
+        gameData.rating || 0,
+
+      rating_top:
+        gameData.rating_top || 5,
+
+      metacritic:
+        gameData.metacritic ||
+        null,
+
+      playtime:
+        gameData.playtime || 0,
+
+      genres:
+        this.parseCachedArray(
+          gameData.genres,
+        ),
+
+      tags:
+        this.parseCachedArray(
+          gameData.tags,
+        ),
+
+      platforms: [],
+
+      stores: [],
+
+      developers: [],
+
+      publishers: [],
+
+      trailers: [],
+
+      screenshots:
+        this.parseCachedArray(
+          gameData.screenshots,
+        ),
+
+      added:
+        gameData.added || 0,
+
+      suggestions_count: 0,
+
+      reviews_count: 0,
+
+      esrb_rating: null,
+
+      parent_platforms: [],
+
+      alternative_names: [],
+
+      is_cached: true,
+    };
+  }
+
   // ============================================================================
   // SEARCH CACHED GAMES
   // ============================================================================
@@ -544,49 +885,87 @@ export class GamesService {
     }
   }
 
-  
-  async getSimilarGames(
+
+async getSimilarGames(
     gameId: number,
     limit = 10,
+    genreIdsParam?: string,
   ) {
     this.logger.log(`[SimilarGames] Finding games similar to #${gameId}`);
 
+    // 1. ПРИОРИТЕТ: Ищем новые похожие игры через RAWG API
     try {
-      // 1. Получаем целевую игру из БД — только нужные поля
-      const { data: target, error: targetError } = await this.supabaseService
-        .getClient()
-        .from('games')
-        .select('rawg_id, name, genres') // ✅ Только нужные поля
-        .eq('rawg_id', gameId)
-        .single();
-
-      if (targetError || !target) {
-        this.logger.warn(`[SimilarGames] Game #${gameId} not found in DB, using RAWG`);
-        return this.getSimilarGamesFromRawg(gameId, limit);
+      const rawgGames = await this.getSimilarGamesFromRawg(gameId, limit);
+      
+      if (rawgGames && rawgGames.length > 0) {
+        this.logger.log(`[SimilarGames] ✅ Found ${rawgGames.length} similar games from RAWG`);
+        
+        // Опционально: сохраняем новые похожие игры в БД, чтобы кэш постоянно пополнялся
+        void this.cacheRawgGames(rawgGames);
+        
+        return rawgGames;
       }
+    } catch (error: any) {
+      this.logger.warn(`[SimilarGames] RAWG request failed or empty, falling back to DB cache: ${error.message}`);
+    }
 
-      // 2. Парсим жанры
-      let targetGenres: any[] = [];
-      if (typeof target.genres === 'string') {
-        try { targetGenres = JSON.parse(target.genres); } catch { targetGenres = []; }
-      } else if (Array.isArray(target.genres)) {
-        targetGenres = target.genres;
+    this.logger.log(`[SimilarGames] Searching in local DB cache as fallback...`);
+
+    // 2. ФОЛЛБЕК: Твой текущий код поиска по локальной БД Supabase
+    try {
+      let targetName = `#${gameId}`;
+      let targetGenreIds = this.parseGenreIds(genreIdsParam);
+
+      if (!targetGenreIds.length) {
+        // 1. Получаем целевую игру из БД — только нужные поля
+        const { data: target, error: targetError } =
+          await this.withTimeout(
+            this.supabaseService
+              .getClient()
+              .from('games')
+              .select('rawg_id, name, genres') // ✅ Только нужные поля
+              .eq('rawg_id', gameId)
+              .single(),
+            2500,
+            'Similar target DB query',
+          );
+
+        if (targetError || !target) {
+          this.logger.warn(`[SimilarGames] Game #${gameId} not found in DB and no genres provided, using cached popular games`);
+          return this.getCachedPopularGames(limit);
+        }
+
+        targetName =
+          target.name || targetName;
+
+        let targetGenres: any[] = [];
+        if (typeof target.genres === 'string') {
+          try { targetGenres = JSON.parse(target.genres); } catch { targetGenres = []; }
+        } else if (Array.isArray(target.genres)) {
+          targetGenres = target.genres;
+        }
+
+        targetGenreIds = targetGenres
+          .map((g: any) => Number(g.id))
+          .filter((id) => Number.isFinite(id));
+      } else {
+        this.logger.log(`[SimilarGames] Using provided genres for #${gameId}: [${targetGenreIds.join(', ')}]`);
       }
-
-      const targetGenreIds = targetGenres.map((g: any) => g.id);
 
       if (targetGenreIds.length === 0) {
         this.logger.warn(`[SimilarGames] No genres for game #${gameId}`);
-        return this.getPopularGames(limit);
+        return this.getCachedPopularGames(limit);
       }
 
-      this.logger.log(`[SimilarGames] Target: "${target.name}", genres: [${targetGenreIds.join(', ')}]`);
+      this.logger.log(`[SimilarGames] Target: "${targetName}", genres: [${targetGenreIds.join(', ')}]`);
 
       // 3. Получаем игры из БД — ТОЛЬКО нужные поля, без screenshots/trailers
-      const { data: allGames, error: allError } = await this.supabaseService
-        .getClient()
-        .from('games')
-        .select(`
+      const { data: allGames, error: allError } =
+        await this.withTimeout(
+          this.supabaseService
+            .getClient()
+            .from('games')
+            .select(`
   rawg_id,
   name,
   background_image,
@@ -594,23 +973,25 @@ export class GamesService {
   metacritic,
   genres,
   tags,
-  released,
-  added
+  released
 `)
-        .neq('rawg_id', gameId)
-        .not('background_image', 'is', null)
-        .gte('rating', 3.0)
-        .order('rating', { ascending: false })
-        .limit(100); // ✅ Уменьшил с 200 до 100
+            .neq('rawg_id', gameId)
+            .not('background_image', 'is', null)
+            .gte('rating', 3.0)
+            .order('rating', { ascending: false })
+            .limit(100),
+          2500,
+          'Similar games DB query',
+        ); // ✅ Уменьшил с 200 до 100
 
       if (allError) {
         this.logger.error(`[SimilarGames] DB error: ${allError.message}`);
-        return this.getSimilarGamesFromRawg(gameId, limit);
+        return this.getCachedPopularGames(limit);
       }
 
       if (!allGames?.length) {
-        this.logger.warn('[SimilarGames] No games in DB, trying RAWG');
-        return this.getSimilarGamesFromRawg(gameId, limit);
+        this.logger.warn('[SimilarGames] No games in DB, using cached popular games');
+        return this.getCachedPopularGames(limit);
       }
 
       this.logger.log(`[SimilarGames] Loaded ${allGames.length} games from DB, calculating similarity...`);
@@ -662,9 +1043,6 @@ export class GamesService {
           released:
             game.released,
 
-          added:
-            game.added,
-
           sharedGenres,
 
           similarityScore:
@@ -690,7 +1068,7 @@ export class GamesService {
 
     } catch (error: any) {
       this.logger.error(`[SimilarGames] Error: ${error.message}`);
-      return this.getPopularGames(limit);
+      return this.getCachedPopularGames(limit);
     }
   }
 
@@ -744,33 +1122,33 @@ export class GamesService {
       });
 
       const scored = filtered.map((game: any) => ({
-  id: game.id,
-  name: game.name,
-  background_image: game.background_image,
-  rating: game.rating,
-  metacritic: game.metacritic,
+        id: game.id,
+        name: game.name,
+        background_image: game.background_image,
+        rating: game.rating,
+        metacritic: game.metacritic,
 
-  genres:
-    game.genres || [],
+        genres:
+          game.genres || [],
 
-  tags:
-    game.tags || [],
+        tags:
+          game.tags || [],
 
-  released:
-    game.released,
+        released:
+          game.released,
 
-  parent_platforms:
-    game.parent_platforms || [],
+        parent_platforms:
+          game.parent_platforms || [],
 
-  added:
-    game.added,
+        added:
+          game.added,
 
-  similarityScore:
-    this.calculateSimilarity(
-      target,
-      game,
-    ),
-}));
+        similarityScore:
+          this.calculateSimilarity(
+            target,
+            game,
+          ),
+      }));
 
       scored.sort((a, b) => b.similarityScore - a.similarityScore);
 
@@ -778,7 +1156,7 @@ export class GamesService {
 
     } catch (error: any) {
       this.logger.error(`[SimilarGames] RAWG fallback error: ${error.message}`);
-      return this.getPopularGames(limit);
+      return [];
     }
   }
 
@@ -847,33 +1225,33 @@ export class GamesService {
       const games = response?.results || [];
 
       const filtered = games
-  .filter((g: any) =>
-    g.rating >= 3.5 &&
-    g.background_image
-  )
-  .slice(0, limit)
-  .map((game: any) => ({
-    id: game.id,
-    name: game.name,
-    background_image: game.background_image,
-    rating: game.rating,
-    metacritic: game.metacritic,
+        .filter((g: any) =>
+          g.rating >= 3.5 &&
+          g.background_image
+        )
+        .slice(0, limit)
+        .map((game: any) => ({
+          id: game.id,
+          name: game.name,
+          background_image: game.background_image,
+          rating: game.rating,
+          metacritic: game.metacritic,
 
-    genres:
-      game.genres || [],
+          genres:
+            game.genres || [],
 
-    tags:
-      game.tags || [],
+          tags:
+            game.tags || [],
 
-    released:
-      game.released,
+          released:
+            game.released,
 
-    parent_platforms:
-      game.parent_platforms || [],
+          parent_platforms:
+            game.parent_platforms || [],
 
-    added:
-      game.added,
-  }));
+          added:
+            game.added,
+        }));
 
       this.logger.log(`[PopularGames] ✅ Returning ${filtered.length} games`);
 
@@ -881,6 +1259,76 @@ export class GamesService {
 
     } catch (error: any) {
       this.logger.error(`[PopularGames] Error: ${error.message}`);
+      return this.getCachedPopularGames(limit);
+    }
+  }
+
+  private async getCachedPopularGames(
+    limit = 10,
+  ) {
+    try {
+      const { data, error } =
+        await this.withTimeout(
+          this.supabaseService
+            .getClient()
+            .from('games')
+            .select(
+              `
+              rawg_id,
+              name,
+              background_image,
+              rating,
+              metacritic,
+              genres,
+              tags,
+              released
+            `,
+            )
+            .not(
+              'background_image',
+              'is',
+              null,
+            )
+            .gte('rating', 3.0)
+            .order('rating', {
+              ascending: false,
+            })
+            .limit(limit),
+          2500,
+          'Cached popular games query',
+        );
+
+      if (error || !data) {
+        return [];
+      }
+
+      return data.map((game: any) => ({
+        id: game.rawg_id,
+        name: game.name,
+        background_image:
+          game.background_image,
+        rating: game.rating || 0,
+        metacritic:
+          game.metacritic || null,
+        genres:
+          this.parseCachedArray(
+            game.genres,
+          ),
+        tags:
+          this.parseCachedArray(
+            game.tags,
+          ),
+        released:
+          game.released,
+        sharedGenres: 0,
+        similarityScore:
+          game.rating || 0,
+      }));
+    } catch (error: any) {
+      this.logger.error(
+        `[CachedPopularGames] ${error.message}`,
+      );
+
       return [];
     }
   }

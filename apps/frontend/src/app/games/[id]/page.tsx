@@ -234,15 +234,35 @@ export default function GameDetailPage() {
             return;
           }
 
-          const similarController = new AbortController();
-          const timeout = setTimeout(() => similarController.abort(), 8000);
+          const genreIds =
+            gameData.genres
+              ?.map((genre) => genre.id)
+              .filter(Boolean)
+              .join(",");
+
+          const similarParams =
+            new URLSearchParams({
+              limit: "8",
+              _: String(Date.now()),
+            });
+
+          if (genreIds) {
+            similarParams.set(
+              "genres",
+              genreIds,
+            );
+          }
 
           const response = await fetch(
-            `/api/games/similar/${gameIdForSimilar}?limit=8`,
-            { signal: similarController.signal },
+            `/api/games/similar/${gameIdForSimilar}?${similarParams.toString()}`,
+            {
+              cache: "no-store",
+              headers: {
+                "Cache-Control":
+                  "no-cache",
+              },
+            },
           );
-
-          clearTimeout(timeout);
 
           if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
@@ -1336,8 +1356,9 @@ export default function GameDetailPage() {
             </div>
           </div>
 
-          {similarGames.length >
-            0 && (
+          {(similarLoading ||
+            similarGames.length >
+              0) && (
               <section
                 id="similar"
                 className={
@@ -1372,11 +1393,28 @@ export default function GameDetailPage() {
                     similarGames
                   }
                   showswipesReason
+                  loadAveragePrice={
+                    false
+                  }
                 />
+
+                {similarLoading &&
+                  similarGames.length ===
+                    0 && (
+                    <div
+                      className={
+                        styles.loadingMore
+                      }
+                    >
+                      Загружаем похожие
+                      игры...
+                    </div>
+                  )}
               </section>
             )}
 
-          {similarLoading && (
+          {similarLoading &&
+            similarGames.length > 0 && (
             <div
               className={
                 styles.loadingMore

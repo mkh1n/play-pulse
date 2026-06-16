@@ -33,6 +33,7 @@ export class GamesController {
   async getAllGames(
     @Query('page') page: string = '1',
     @Query('pageSize') pageSize: string = '20',
+    @Query('page_size') pageSizeSnake?: string,
     @Query('search') search?: string,
     @Query('ordering') ordering: string = '-rating',
     @Query('genres') genres?: string,
@@ -44,7 +45,9 @@ export class GamesController {
   ) {
     return this.gamesService.getGames(
       parseInt(page),
-      parseInt(pageSize),
+      parseInt(
+        pageSizeSnake || pageSize,
+      ),
       search,
       ordering,
       { genres, platforms, tags, dates, developers, publishers },
@@ -56,10 +59,12 @@ export class GamesController {
   async getSimilarGames(
     @Param('gameId', ParseIntPipe) gameId: number,
     @Query('limit') limit: string = '10',
+    @Query('genres') genres?: string,
   ) {
     const games = await this.gamesService.getSimilarGames(
       gameId,
       parseInt(limit),
+      genres,
     );
 
     return {
@@ -91,8 +96,14 @@ export class GamesController {
   @UseInterceptors(CacheInterceptor)
   @CacheTTL(3600)
   @ApiOperation({ summary: 'Получить игру по ID' })
-  async getGameById(@Param('id', ParseIntPipe) id: number) {
-    return this.gamesService.getGameData(id);
+  async getGameById(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('includeScreenshots') includeScreenshots: string = 'true',
+  ) {
+    return this.gamesService.getGameData(
+      id,
+      includeScreenshots !== 'false',
+    );
   }
 
   // ============================================================================

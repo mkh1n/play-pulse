@@ -8,20 +8,26 @@ import { getDealsWithAverage } from '@/services/gameService';
 interface GameCardProps {
   game: Game;
   swipesReason?: string; // <- добавляем необязательный проп
+  loadAveragePrice?: boolean;
 }
-export default function GameCard({ game }: GameCardProps) {
+export default function GameCard({ game, loadAveragePrice = true }: GameCardProps) {
   const [averagePrice, setAveragePrice] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!game.id) return;
+    if (!game.id || !loadAveragePrice) return;
     const fetchGameData = async () => {
-      const { items: dealsData, averagePrice } = await getDealsWithAverage(
-        game.name
-      );
-      setAveragePrice(averagePrice);
+      try {
+        const { averagePrice } = await getDealsWithAverage(
+          game.name
+        );
+        setAveragePrice(averagePrice);
+      } catch (error) {
+        console.error("GameCard deals error:", error);
+        setAveragePrice(null);
+      }
     };
     fetchGameData()
-  }, [game]);
+  }, [game.id, game.name, loadAveragePrice]);
 
   return (
     <Link href={`/games/${game.id}`} className={styles.card}>
@@ -41,7 +47,7 @@ export default function GameCard({ game }: GameCardProps) {
           <h3 className={styles.title}>{game.name}</h3>
           <div className={styles.info}>
             <div className={styles.rating}>
-              <img src="../icons/star.svg" alt="" className={styles.starIcon} /> {game.rating.toFixed(1)}
+              <img src="../icons/star.svg" alt="" className={styles.starIcon} /> {(game.rating ?? 0).toFixed(1)}
             </div>
             <span className={styles.delimiter}>/</span>
             <div className={styles.genres}>

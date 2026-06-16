@@ -3,7 +3,17 @@ import { Game } from '@/services/gameService';
 import GameCard from '../GameCard/GameCard';
 import styles from './GamesGrid.module.css';
 
-export default function GamesGrid({ games, showswipesReason = false }: GamesGridProps) {
+interface GamesGridProps {
+  games: Game[];
+  showswipesReason?: boolean;
+  loadAveragePrice?: boolean;
+}
+
+export default function GamesGrid({
+  games,
+  showswipesReason = false,
+  loadAveragePrice = true,
+}: GamesGridProps) {
   return (
     <div className={styles.grid}>
       {games.map((game) => (
@@ -11,6 +21,7 @@ export default function GamesGrid({ games, showswipesReason = false }: GamesGrid
           key={game.id}
           game={game}
           swipesReason={showswipesReason ? game.swipesReason : undefined}
+          loadAveragePrice={loadAveragePrice}
         />
       ))}
     </div>

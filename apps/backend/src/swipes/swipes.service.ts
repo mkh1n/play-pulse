@@ -40,8 +40,24 @@ export class SwipesService {
 
       this.logger.log(`[RandomSwipes] Excluding ${uniqueInteractedIds.length} games`);
 
+      const cachedGames =
+        await this.getCachedSwipeGames(
+          uniqueInteractedIds,
+          limit,
+        );
+
+      if (
+        cachedGames.length >= limit
+      ) {
+        this.logger.log(
+          `[RandomSwipes] ✅ Returning ${cachedGames.length} cached games`,
+        );
+
+        return cachedGames;
+      }
+
       // 2. Делаем ПАРАЛЛЕЛЬНЫЕ запросы к 3 случайным страницам из топа-10
-      const randomPages = this.getRandomElements([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 3);
+      const randomPages = this.getRandomElements([1, 2, 3, 4, 5], 1);
 
       this.logger.log(`[RandomSwipes] Fetching pages: ${randomPages.join(', ')}`);
 
@@ -76,48 +92,13 @@ export class SwipesService {
 
       this.logger.log(`[RandomSwipes] Found ${allGames.length} valid games`);
 
-      // 4. Если не хватило — еще 2 страницы параллельно
-      if (allGames.length < limit) {
-        this.logger.warn('[RandomSwipes] Not enough, fetching 2 more pages');
-
-        const extraPages = this.getRandomElements([11, 12, 13, 14, 15], 2);
-        const extraPromises = extraPages.map(page =>
-          fetchFromRawgProxy(this.httpService, 'games', {
-            page,
-            page_size: 20,
-            ordering: '-rating',
-          }).catch(() => ({ results: [] }))
-        );
-
-        const extraResponses = await Promise.all(extraPromises);
-
-        for (const response of extraResponses) {
-          const games = response?.results || [];
-          const filtered = games.filter((game: any) => {
-            return (
-              game.rating >= this.MIN_RATING &&
-              game.background_image &&
-              !uniqueInteractedIds.includes(game.id)
-            );
-          });
-          allGames.push(...filtered);
-        }
-      }
+      allGames.push(...cachedGames);
 
       // 5. Если ВООБЩЕ нет — fallback с мягкими условиями (1 страница)
       if (allGames.length === 0) {
         this.logger.warn('[RandomSwipes] Fallback: any popular game with image');
 
-        const response = await fetchFromRawgProxy(this.httpService, 'games', {
-          page: 1,
-          page_size: 20,
-          ordering: '-added',
-        });
-
-        const games = response?.results || [];
-        allGames = games.filter((game: any) =>
-          game.background_image && !uniqueInteractedIds.includes(game.id)
-        );
+        allGames = cachedGames;
       }
 
       // 6. Перемешиваем и возвращаем
@@ -172,6 +153,99 @@ export class SwipesService {
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
     return shuffled;
+  }
+
+  private async getCachedSwipeGames(
+    excludeGameIds: number[],
+    limit: number,
+  ) {
+    try {
+      let query: any = this.supabaseService
+        .getClient()
+        .from('games')
+        .select(
+          `
+          rawg_id,
+          name,
+          background_image,
+          rating,
+          metacritic,
+          genres,
+          tags,
+          released
+        `,
+        )
+        .not(
+          'background_image',
+          'is',
+          null,
+        )
+        .gte('rating', 3.5)
+        .order('rating', {
+          ascending: false,
+        })
+        .limit(100);
+
+      if (excludeGameIds.length) {
+        query = query.not(
+          'rawg_id',
+          'in',
+          `(${excludeGameIds.join(',')})`,
+        );
+      }
+
+      const { data, error } =
+        await query;
+
+      if (error || !data) {
+        return [];
+      }
+
+      return this.shuffleArray(data)
+        .slice(0, limit)
+        .map((game: any) => ({
+          id: game.rawg_id,
+          name: game.name,
+          background_image:
+            game.background_image,
+          rating: game.rating || 0,
+          genres:
+            this.parseArray(game.genres),
+          tags:
+            this.parseArray(game.tags),
+          released:
+            game.released,
+          metacritic:
+            game.metacritic,
+          parent_platforms: [],
+        }));
+    } catch (error: any) {
+      this.logger.warn(
+        `[RandomSwipes] Cached games failed: ${error.message}`,
+      );
+
+      return [];
+    }
+  }
+
+  private parseArray(value: any) {
+    if (Array.isArray(value)) {
+      return value;
+    }
+
+    if (typeof value === 'string') {
+      try {
+        const parsed =
+          JSON.parse(value);
+        return Array.isArray(parsed)
+          ? parsed
+          : [];
+      } catch {
+        return [];
+      }
+    }
+
+    return [];
   }
 
 }

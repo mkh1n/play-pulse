@@ -354,8 +354,7 @@ export const getGameById = async (
   try {
     const response = await fetch(
       `${API_BASE}/games/${id}`,
-      {
-      },
+      {},
     );
 
     if (!response.ok) {
