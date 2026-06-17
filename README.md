@@ -1,792 +1,536 @@
-# PlayPulse — Платформа для открытия игр
+# PlayPulse — платформа для открытия игр
 
-**PlayPulse** — это современное веб-приложение для каталогизации, отслеживания и открытия новых игр с использованием механики свайпов (Tinder-like), интеграцией с RAWG API и персональным кабинетом пользователя.
+**PlayPulse** — full-stack веб-приложение для поиска, каталогизации и открытия игр.
+Главная фишка — механика свайпов в стиле Tinder: пользователь листает карточки игр,
+ставит лайки/дизлайки, оценивает их, ведёт списки прохождения и покупок, а также
+читает агрегированную ленту игровых новостей (RSS).
+
+Проект — это монорепозиторий из двух приложений:
+
+- **`apps/backend`** — REST API на **NestJS 11** (порт `3001`).
+- **`apps/frontend`** — веб-клиент на **Next.js 16 / React 18** (порт `3000`).
+
+Данные хранятся в **Supabase (PostgreSQL)**, ответы внешнего игрового API кэшируются в
+**Redis**, а данные об играх берутся из **RAWG API** через отдельный proxy на Vercel.
+
+> Документация написана по фактическому коду репозитория. Места, где поведение
+> неочевидно или где в коде есть расхождения, помечены значком ⚠️.
 
 ---
 
 ## 📋 Оглавление
 
-1. [Архитектура проекта](#архитектура-проекта)
-2. [Технологический стек](#технологический-стек)
-3. [Структура проекта](#структура-проекта)
-4. [Backend (NestJS)](#backend-nestjs)
+1. [Архитектура](#-архитектура)
+2. [Технологический стек](#-технологический-стек)
+3. [Структура репозитория](#-структура-репозитория)
+4. [Backend (NestJS)](#-backend-nestjs)
+   - [Точка входа и глобальные настройки](#точка-входа-и-глобальные-настройки)
    - [Модули](#модули-backend)
-   - [API Endpoints](#api-endpoints-backend)
-   - [RAWG Proxy](#rawg-proxy)
-   - [Система действий пользователя](#система-действий-пользователя)
-5. [Frontend (Next.js)](#frontend-nextjs)
+   - [API endpoints](#-api-endpoints-backend)
+   - [RAWG Proxy](#-rawg-proxy)
+   - [Фильтрация качества и похожие игры](#фильтрация-качества-и-похожие-игры)
+   - [Действия пользователя](#действия-пользователя)
+5. [Frontend (Next.js)](#-frontend-nextjs)
+   - [Два механизма проксирования](#два-механизма-проксирования)
    - [Страницы](#страницы)
-   - [API Routes Proxy Layer](#api-routes-proxy-layer)
+   - [API Routes (proxy layer)](#api-routes-proxy-layer)
    - [Компоненты](#компоненты)
-   - [Contexts & Hooks](#contexts--hooks)
-6. [База данных (Supabase)](#база-данных-supabase)
-7. [Аутентификация и JWT](#аутентификация-и-jwt)
-8. [Система свайпов](#система-свайпов)
-9. [Кэширование (Redis)](#кэширование-redis)
-10. [Запуск проекта](#запуск-проекта)
-11. [Переменные окружения](#переменные-окружения)
+   - [Контексты](#контексты)
+   - [Сервисы, хуки и утилиты](#сервисы-хуки-и-утилиты)
+6. [Аутентификация и JWT](#-аутентификация-и-jwt)
+7. [Система свайпов](#-система-свайпов)
+8. [Лента новостей (RSS)](#-лента-новостей-rss)
+9. [База данных (Supabase)](#-база-данных-supabase)
+10. [Кэширование (Redis)](#-кэширование-redis)
+11. [Переменные окружения](#-переменные-окружения)
+12. [Запуск проекта](#-запуск-проекта)
+13. [Make-команды](#-make-команды)
+14. [Известные нюансы и техдолг](#-известные-нюансы-и-техдолг)
 
 ---
 
-## 🏗 Архитектура проекта
+## 🏗 Архитектура
 
-### Общая схема взаимодействия
+### Поток данных
 
 ```
-┌─────────────┐     ┌──────────────────────┐     ┌──────────────┐     ┌─────────────┐
-│   Browser   │ ──▶ │  Next.js Frontend    │ ──▶ │ NestJS       │ ──▶ │  RAWG API   │
-│   (Client)  │     │  (Port 3000)         │     │ Backend      │     │  (External) │
-└─────────────┘     │                      │     │ (Port 3001)  │     └─────────────┘
-                    │  ┌────────────────┐  │     └──────┬───────┘
-                    │  │ API Routes     │  │            │
-                    │  │ (/api/*)       │  │            ▼
-                    │  │ PROXY LAYER    │◀──────────────┘
-                    │  └────────────────┘  │     ┌──────────────┐
-                    │                      │     │ Supabase DB  │
-                    │  ┌────────────────┐  │     │ + Redis      │
-                    │  │ React Components│ │     └──────────────┘
-                    │  └────────────────┘  │
-                    └──────────────────────┘
+┌──────────┐   /api/*    ┌────────────────────────┐   /games,/auth,…   ┌──────────────┐   /api/rawg   ┌───────────┐
+│ Browser  │ ──────────▶ │  Next.js (порт 3000)   │ ─────────────────▶ │ NestJS API   │ ───────────▶  │ RAWG Proxy│
+│ (React)  │             │  • Route Handlers      │                    │ (порт 3001)  │               │ (Vercel)  │
+│          │ ◀────────── │  • next.config rewrite │ ◀───────────────── │              │ ◀───────────  └─────┬─────┘
+└──────────┘             └────────────────────────┘                    └──────┬───────┘                     │
+                                                                              │                       ┌─────▼─────┐
+                                                                       ┌──────▼───────┐               │  RAWG API │
+                                                                       │ Supabase  +  │               └───────────┘
+                                                                       │   Redis      │
+                                                                       └──────────────┘
 ```
 
-### 🔑 Ключевая особенность: Proxy-архитектура
+### Ключевая идея: фронтенд ничего не запрашивает напрямую
 
-**Все запросы НЕ идут напрямую к API.** Вместо этого используется двухуровневая proxy-система:
+Клиент (браузер) **никогда** не обращается ни к NestJS-бэкенду, ни к RAWG напрямую.
+Всё идёт через `/api/*` на самом Next.js-сервере, который выступает proxy-слоем:
 
-1. **Frontend Proxy Layer** (Next.js API Routes): `/api/*` на фронтенде проксирует запросы на backend
-2. **Backend Proxy** (RAWG Proxy): Backend обращается к внешнему RAWG API через отдельный proxy-сервис `https://playpulse-rawg-proxy.vercel.app/api/rawg`
+1. **Frontend proxy** — Next.js перенаправляет `/api/*` на NestJS. Делается это
+   **двумя способами одновременно** (см. [Два механизма проксирования](#два-механизма-проксирования)):
+   достаёт httpOnly-cookie с JWT, добавляет заголовок `Authorization` и форвардит запрос.
+2. **Backend proxy** — NestJS обращается к RAWG не напрямую, а через внешний proxy
+   `https://playpulse-rawg-proxy.vercel.app/api/rawg`, где спрятан ключ RAWG.
 
-**Преимущества:**
-- ✅ Сокрытие API ключей от клиента
-- ✅ Единая точка входа для всех запросов
-- ✅ Возможность кэширования на разных уровнях
-- ✅ Централизованная обработка ошибок
-- ✅ Контроль доступа и валидация токенов
+Зачем так:
+
+- API-ключ RAWG не попадает в браузер.
+- JWT хранится в httpOnly-cookie и не доступен JS на клиенте.
+- Нет проблем с CORS.
+- Появляется единая точка для кэширования и обработки ошибок.
 
 ---
 
 ## 🛠 Технологический стек
 
-### Backend
-| Технология | Версия | Назначение |
-|------------|--------|------------|
-| **NestJS** | ^10.x | Основной фреймворк |
-| **TypeScript** | ^5.x | Язык разработки |
-| **Supabase** | Latest | База данных PostgreSQL |
-| **Passport.js** | Latest | Аутентификация |
-| **JWT** | Latest | Токены доступа |
-| **bcrypt** | Latest | Хеширование паролей |
-| **cache-manager** | Latest | Кэширование |
-| **cache-manager-redis-yet** | Latest | Redis хранилище |
-| **@nestjs/axios** | Latest | HTTP запросы к RAWG |
-| **RxJS** | Latest | Reactive extensions |
-| **Swagger** | Built-in | API документация |
+### Backend (`apps/backend`)
 
-### Frontend
-| Технология | Версия | Назначение |
-|------------|--------|------------|
-| **Next.js** | 15.x | React фреймворк |
-| **React** | 19.x | UI библиотека |
-| **TypeScript** | ^5.x | Язык разработки |
-| **CSS Modules** | Native | Стилизация компонентов |
-| **Context API** | Native | Управление состоянием |
+| Технология | Версия (package.json) | Назначение |
+|------------|----------------------|------------|
+| NestJS | `^11` (`@nestjs/*`) | Основной фреймворк |
+| TypeScript | `^5.7` | Язык |
+| `@supabase/supabase-js` | `^2.89` | Клиент PostgreSQL/Supabase |
+| `@nestjs/passport` + `passport-jwt` | `^11` / `^4` | JWT-аутентификация |
+| `@nestjs/jwt` | `^11` | Подпись/проверка токенов |
+| `bcrypt` | `^6` | Хеширование паролей |
+| `@nestjs/cache-manager` + `cache-manager-redis-yet` | `^3` / `^5` | Кэширование в Redis |
+| `@nestjs/axios` + `rxjs` | `^4` / `^7` | HTTP-запросы к RAWG proxy |
+| `class-validator` + `class-transformer` | `^0.14` / `^0.5` | Валидация DTO |
+| `@nestjs/swagger` | `^11` | Декораторы для документации ⚠️ см. [нюансы](#-известные-нюансы-и-техдолг) |
+| Jest | `^30` | Тесты |
+
+### Frontend (`apps/frontend`)
+
+| Технология | Версия (package.json) | Назначение |
+|------------|----------------------|------------|
+| Next.js | `^16` (App Router) | React-фреймворк, SSR, API routes |
+| React / React DOM | `18.3.1` | UI |
+| TypeScript | `^5` | Язык |
+| Tailwind CSS | `^4` (`@tailwindcss/postcss`) | Утилитарные стили |
+| CSS Modules | — | Стили компонентов (`*.module.css`) |
+| `zustand` | `^5` | Хранилище состояния (объявлено в зависимостях) |
+| `recharts` | `^3` | Графики (в зависимостях; статистика рисуется и кастомным SVG) |
+| `lucide-react`, `react-icons` | — | Иконки |
+| `use-debounce` | `^10` | Debounce для поиска |
+| `react-paginate` | `^8` | Пагинация каталога |
+| `cheerio`, `fast-xml-parser`, `@xmldom/xmldom` | — | Парсинг RSS на сервере |
+| `sharp` | `^0.34` | Обрезка изображений (`/api/crop-image`) |
+| `@supabase/supabase-js` | `^2` | Клиент Supabase (для изображений профиля) |
 
 ### Инфраструктура
+
 | Сервис | Назначение |
 |--------|------------|
-| **Supabase** | PostgreSQL база данных + Realtime |
-| **Redis** | Кэширование ответов API |
-| **Vercel** | Хостинг RAWG Proxy |
+| Supabase | PostgreSQL для пользователей и их действий |
+| Redis | Кэш ответов RAWG (через cache-manager) |
+| Vercel | Хостинг RAWG proxy и image proxy |
+| Docker Compose | Локальный запуск redis + backend + frontend |
 
 ---
 
-## 📁 Структура проекта
+## 📁 Структура репозитория
 
 ```
-/workspace
+play-pulse/
 ├── apps/
-│   ├── backend/                 # NestJS приложение (Port 3001)
+│   ├── backend/                        # NestJS API (порт 3001)
 │   │   ├── src/
-│   │   │   ├── auth/            # Модуль аутентификации
-│   │   │   │   ├── auth.controller.ts
-│   │   │   │   ├── auth.service.ts
-│   │   │   │   ├── auth.module.ts
-│   │   │   │   ├── dto/
-│   │   │   │   │   ├── login.dto.ts
-│   │   │   │   │   └── register.dto.ts
-│   │   │   │   ├── guards/
-│   │   │   │   │   ├── jwt-auth.guardl.ts
-│   │   │   │   │   └── optional-jwt.ts
-│   │   │   │   └── strategies/
-│   │   │   │       └── jwt.strategy.ts
-│   │   │   │
-│   │   │   ├── games/           # Модуль игр
-│   │   │   │   ├── games.controller.ts
-│   │   │   │   ├── games.service.ts
-│   │   │   │   ├── games.module.ts
-│   │   │   │   ├── rawg-proxy.ts          # ⭐ Proxy к RAWG API
-│   │   │   │   ├── entities/
-│   │   │   │   │   └── game.entity.ts
-│   │   │   │   └── dto/
-│   │   │   │       ├── game-meta.dto.ts
-│   │   │   │       ├── rate-game.dto.ts
-│   │   │   │       ├── update-game-status.dto.ts
-│   │   │   │       └── get-games.dto.ts
-│   │   │   │
-│   │   │   ├── swipes/ # Модуль рекомендаций и свайпов
-│   │   │   │   ├── swipes.controller.ts
-│   │   │   │   ├── swipes.module.ts
-│   │   │   │   ├── swipes.service.ts   # Логика свайпов
-│   │   │   │   ├── preferences.controller.ts
-│   │   │   │   ├── preferences.module.ts
-│   │   │   │   └── preferences.service.ts      # Действия пользователя
-│   │   │   │
-│   │   │   ├── users/           # Модуль пользователей
-│   │   │   │   ├── users.controller.ts
-│   │   │   │   ├── users.service.ts
-│   │   │   │   ├── users.module.ts
-│   │   │   │   ├── user.entity.ts
-│   │   │   │   ├── user-profile.entity.ts
-│   │   │   │   └── dto/
-│   │   │   │       ├── update-user-dto.ts
-│   │   │   │       └── update-profile.dto.ts
-│   │   │   │
-│   │   │   ├── supabase/        # Глобальный модуль Supabase
-│   │   │   │   ├── supabase.module.ts
-│   │   │   │   ├── supabase.service.ts
-│   │   │   │   └── supabase.constants.ts
-│   │   │   │
-│   │   │   ├── common/          # Общие утилиты
-│   │   │   │   └── filters/
-│   │   │   │       ├── http-exception.filter.ts
-│   │   │   │       └── middleware/
-│   │   │   │           └── request-logger.middleware.ts
-│   │   │   │
-│   │   │   ├── app.module.ts
-│   │   │   ├── app.controller.ts
-│   │   │   ├── app.service.ts
-│   │   │   └── main.ts
-│   │   │
-│   │   ├── test/
-│   │   └── jest.config.ts
+│   │   │   ├── main.ts                  # Bootstrap: CORS, ValidationPipe, фильтр ошибок
+│   │   │   ├── app.module.ts            # Корневой модуль + CacheModule(Redis) + middleware
+│   │   │   ├── app.controller.ts        # GET / → "Hello World"
+│   │   │   ├── auth/                    # Регистрация, вход, JWT-стратегия, guards
+│   │   │   ├── users/                   # Профиль пользователя, "мои игры"
+│   │   │   ├── games/                   # Каталог, детали, действия, похожие/популярные
+│   │   │   │   └── rawg-proxy.ts        # ⭐ функция запроса к RAWG proxy
+│   │   │   ├── swipes/                  # Выдача случайных игр для свайпов + batch-действия
+│   │   │   ├── preferences/             # Сервис записи действий в БД (used by games/swipes/users)
+│   │   │   ├── supabase/                # Глобальный модуль клиента Supabase
+│   │   │   └── common/filters/          # HttpExceptionFilter + RequestLoggerMiddleware
+│   │   ├── test/                        # e2e-тест (app.e2e-spec.ts)
+│   │   └── Dockerfile
 │   │
-│   └── frontend/                # Next.js приложение (Port 3000)
+│   └── frontend/                       # Next.js (порт 3000)
+│       ├── next.config.ts              # rewrites /api/* → backend, настройки next/image
+│       ├── middleware.ts               # Защита /profile (редирект на /auth без токена)
 │       ├── src/
-│       │   ├── app/             # App Router
-│       │   │   ├── api/         # ⭐ PROXY LAYER — все запросы через это!
-│       │   │   │   ├── auth/
-│       │   │   │   │   ├── check/route.ts
-│       │   │   │   │   ├── login/route.ts
-│       │   │   │   │   ├── logout/route.ts
-│       │   │   │   │   ├── register/route.ts
-│       │   │   │   │   ├── sync/route.ts
-│       │   │   │   │   └── validate/route.ts
-│       │   │   │   │
-│       │   │   │   ├── games/
-│       │   │   │   │   ├── route.ts
-│       │   │   │   │   ├── [id]/route.ts
-│       │   │   │   │   ├── [id]/like/route.ts
-│       │   │   │   │   ├── [id]/dislike/route.ts
-│       │   │   │   │   ├── [id]/rate/route.ts
-│       │   │   │   │   ├── [id]/wishlist/route.ts
-│       │   │   │   │   ├── [id]/status/route.ts
-│       │   │   │   │   ├── [id]/purchase/route.ts
-│       │   │   │   │   ├── genres/route.ts
-│       │   │   │   │   └── platforms/route.ts
-│       │   │   │   │
-│       │   │   │   ├── swipes/
-│       │   │   │   │   ├── swipes/route.ts
-│       │   │   │   │   ├── swipe-action/route.ts
-│       │   │   │   │   ├── swipe-action/batch/route.ts
-│       │   │   │   │   ├── popular/route.ts
-│       │   │   │   │   └── similar/[gameId]/route.ts
-│       │   │   │   │
-│       │   │   │   ├── users/
-│       │   │   │   │   ├── me/route.ts
-│       │   │   │   │   ├── me/games/route.ts
-│       │   │   │   │   └── me/profile/route.ts
-│       │   │   │   │
-│       │   │   │   ├── preferences/
-│       │   │   │   │   └── game-actions/route.ts
-│       │   │   │   │
-│       │   │   │   ├── news/
-│       │   │   │   │   └── rss/route.ts
-│       │   │   │   │
-│       │   │   │   ├── deals/route.ts
-│       │   │   │   ├── crop-image/route.ts
-│       │   │   │   └── test/route.ts
-│       │   │   │
-│       │   │   ├── auth/page.tsx           # Страница авторизации
-│       │   │   ├── swipes/page.tsx         # ⭐ Страница свайпов
-│       │   │   ├── profile/page.tsx        # Профиль пользователя
-│       │   │   ├── games/page.tsx          # Каталог игр
-│       │   │   ├── games/[id]/page.tsx     # Детали игры
-│       │   │   ├── news/page.tsx           # Новости (RSS)
-│       │   │   ├── page.tsx                # Главная страница
-│       │   │   ├── layout.tsx              # Корневой layout
-│       │   │   ├── ClientLayout.tsx        # Клиентский layout
-│       │   │   └── not-found.tsx           # 404 страница
-│       │   │
-│       │   ├── components/                 # UI компоненты
-│       │   │   ├── GameCard/
-│       │   │   │   ├── GameCard.tsx
-│       │   │   │   └── GameCard.module.css
-│       │   │   ├── GamesGrid/
-│       │   │   ├── SwipeCard/
-│       │   │   ├── SwipeControls/
-│       │   │   ├── GameActions/
-│       │   │   ├── SearchInput/
-│       │   │   ├── StarRating/
-│       │   │   ├── ScreenshotGallery/
-│       │   │   ├── NewsCard/
-│       │   │   ├── StatsCharts/
-│       │   │   ├── NavigationBlock/
-│       │   │   ├── RssSourcesPanel/
-│       │   │   ├── AuthGuard/
-│       │   │   ├── AuthPopup/
-│       │   │   ├── LoginForm/
-│       │   │   ├── RegisterForm/
-│       │   │   └── profile/
-│       │   │       ├── ProfileHeader.tsx
-│       │   │       ├── ProfileGamesGrid.tsx
-│       │   │       ├── ProfileGameCard.tsx
-│       │   │       └── ProfileSettingsModal.tsx
-│       │   │
-│       │   ├── contexts/                   # React Contexts
-│       │   │   ├── AuthContext.tsx         # Аутентификация
-│       │   │   └── GameActionsContexts.tsx # Действия с играми
-│       │   │
-│       │   ├── hooks/                      # Custom hooks
-│       │   │   └── useMediaActions.ts
-│       │   │
-│       │   ├── services/                   # Сервисы
-│       │   │   ├── gameService.ts
-│       │   │   └── scrollService.ts
-│       │   │
-│       │   └── lib/                        # Утилиты
-│       │       ├── supabase.ts
-│       │       └── platforms.ts
-│       │
-│       ├── middleware.ts                   # Next.js middleware
-│       └── next.config.ts
+│       │   ├── app/
+│       │   │   ├── api/                 # ⭐ PROXY LAYER (route handlers)
+│       │   │   ├── page.tsx             # Главная
+│       │   │   ├── games/               # Каталог + детали игры
+│       │   │   ├── swipes/              # Свайпы
+│       │   │   ├── profile/             # Профиль (защищён middleware)
+│       │   │   ├── news/                # Лента новостей
+│       │   │   ├── auth/                # Вход/регистрация
+│       │   │   ├── layout.tsx           # Корневой layout
+│       │   │   └── ClientLayout.tsx     # Провайдеры контекстов + навигация
+│       │   ├── components/              # UI-компоненты
+│       │   ├── contexts/               # AuthContext, GameActionsContexts
+│       │   ├── hooks/useMediaActions.ts
+│       │   ├── services/               # gameService, scrollService
+│       │   └── lib/                     # supabase.ts, platforms.ts
+│       └── Dockerfile
 │
-└── README.md                               # Эта документация
+├── docker-compose.yml                  # redis + backend + frontend
+├── Makefile                            # команды запуска/сборки
+└── README.md
 ```
 
 ---
 
 ## 🔧 Backend (NestJS)
 
+### Точка входа и глобальные настройки
+
+Файл `src/main.ts`:
+
+- **CORS** — разрешён origin из `FRONTEND_URL` (по умолчанию `http://localhost:3000`),
+  с `credentials: true` и заголовками `Content-Type, Authorization`.
+- **ValidationPipe** глобально с `whitelist: true`, `transform: true`,
+  `forbidNonWhitelisted: true` — лишние поля в теле запроса приводят к ошибке 400.
+- **HttpExceptionFilter** глобально — единый формат ответа об ошибке.
+- **PORT** валидируется (1–65535), иначе процесс падает с понятным сообщением.
+
+В `app.module.ts` подключены:
+
+- `ConfigModule.forRoot({ isGlobal: true })` — чтение `.env`.
+- `CacheModule.registerAsync({ isGlobal: true })` с Redis-стором
+  (`cache-manager-redis-yet`, URL из `REDIS_URL`).
+- Модули: `Supabase`, `Auth`, `Users`, `Games`, `Swipes`.
+- `RequestLoggerMiddleware` логирует **все** входящие запросы (`forRoutes('*')`).
+
 ### Модули Backend
 
-#### 1. **AuthModule** (`src/auth/`)
-Отвечает за регистрацию, вход и валидацию JWT токенов.
+| Модуль | Каталог | Ответственность |
+|--------|---------|-----------------|
+| **AuthModule** | `auth/` | Регистрация, вход, проверка токена, JWT-стратегия, guards |
+| **UsersModule** | `users/` | Профиль (`/users/me`), публичный профиль, список «мои игры» |
+| **GamesModule** | `games/` | Каталог, детали, лайк/дизлайк/wishlist/оценка/статусы, похожие, популярные |
+| **SwipesModule** | `swipes/` | Случайные игры для свайпов + batch-обработка действий |
+| **PreferencesModule** | `preferences/` | `PreferencesService` — запись действий в БД (переиспользуется другими модулями) |
+| **SupabaseModule** | `supabase/` | Глобальный провайдер `SupabaseClient` |
+| **CommonModule** (файлы) | `common/filters/` | Глобальный фильтр исключений + middleware-логгер |
 
-**Файлы:**
-- `auth.controller.ts` — контроллер с endpoints
-- `auth.service.ts` — бизнес-логика аутентификации
-- `jwt.strategy.ts` — стратегия Passport для JWT
-- `guards/jwt-auth.guardl.ts` — Guard для защиты роутов
-- `guards/optional-jwt.ts` — Опциональная аутентификация
-
-**DTO:**
-- `RegisterDto` — `{ login: string, password: string }`
-- `LoginDto` — `{ login: string, password: string }`
-
-#### 2. **GamesModule** (`src/games/`)
-Управление играми, получение данных из RAWG API.
-
-**Файлы:**
-- `games.controller.ts` — CRUD операции с играми
-- `games.service.ts` — логика получения и фильтрации игр
-- `rawg-proxy.ts` — ⭐ **Proxy функция для запросов к RAWG**
-- `game.entity.ts` — интерфейс игры
-
-**DTO:**
-- `RateGameDto` — `{ rating: number, gameName, gameImage, genres, tags }`
-- `UpdateGameStatusDto` — `{ status: 'not_played'|'playing'|'completed'|'dropped', ...meta }`
-- `UpdatePurchaseDto` — `{ purchase: 'owned'|'not_owned'|'want_to_buy', ...meta }`
-- `GameMetaDto` — `{ gameName, gameImage, genres, tags }`
-
-#### 3. **swipesModule** (`src/swipes/`)
-Система свайпов и действий пользователя.
-
-**Важно:** В текущей версии **НЕТ персонализированных рекомендаций или AI алгоритмов**. 
-Модуль предоставляет:
-- Случайные популярные игры для свайпов
-- Исключение уже просмотренных игр
-- Похожие игры на основе жанров (simple matching)
-
-**Файлы:**
-- `swipes.controller.ts` — endpoints для свайпов
-- `swipes.service.ts` — логика получения игр для свайпов
-- `preferences.controller.ts` — управление действиями
-- `preferences.service.ts` — обработка like/dislike/rating/status
-
-#### 4. **UsersModule** (`src/users/`)
-Профили пользователей и статистика.
-
-**Файлы:**
-- `users.controller.ts` — endpoints профиля
-- `users.service.ts` — работа с пользователями
-- `user.entity.ts` — сущность пользователя
-- `user-profile.entity.ts` — расширенный профиль
-
-#### 5. **SupabaseModule** (`src/supabase/`)
-Глобальный модуль для подключения к Supabase.
-
-**Файлы:**
-- `supabase.module.ts` — глобальный модуль
-- `supabase.service.ts` — сервис для работы с БД
-- `supabase.constants.ts` — константы подключения
-
-#### 6. **CommonModule** (`src/common/`)
-Общие утилиты.
-
-**Файлы:**
-- `filters/http-exception.filter.ts` — глобальный фильтр исключений
-- `middleware/request-logger.middleware.ts` — логгирование всех запросов
-
----
+> ⚠️ `PreferencesService` и `PreferencesController` физически лежат в `preferences/`,
+> но **регистрируются внутри `SwipesModule`** (см. `swipes.module.ts`), а отдельного
+> `PreferencesModule` в `app.module.ts` нет. Контроллер `/preferences/game-actions`
+> поднимается через `SwipesModule`.
 
 ### 📡 API Endpoints Backend
 
-#### Auth Controller (`/auth`)
+Базовый адрес: `http://localhost:3001`. Защищённые маршруты требуют заголовок
+`Authorization: Bearer <jwt>` (Passport-стратегия `jwt`).
 
-| Метод | Endpoint | Описание | Auth |
-|-------|----------|----------|------|
-| POST | `/auth/register` | Регистрация нового пользователя | ❌ |
-| POST | `/auth/login` | Вход в систему | ❌ |
-| GET | `/auth/validate` | Проверка валидности токена | ✅ |
-| POST | `/auth/logout` | Выход из системы | ❌ |
+#### Auth (`/auth`)
 
-**Пример ответа `/auth/login`:**
+| Метод | Endpoint | Auth | Описание |
+|-------|----------|------|----------|
+| POST | `/auth/register` | ❌ | Регистрация. Тело: `{ login, password }`. Возвращает `{ user, token }` |
+| POST | `/auth/login` | ❌ | Вход. Тело: `{ login, password }`. Возвращает `{ user, token }` |
+| GET | `/auth/validate` | ✅ | Проверка валидности токена (guard `jwt`) |
+| POST | `/auth/logout` | ❌ | Возвращает `{ message: 'Logged out successfully' }`; токенов не инвалидирует |
+
+> `POST /auth/logout` на бэкенде ничего не делает (JWT stateless). Реальный выход
+> происходит на стороне Next.js — удалением httpOnly-cookie `token`/`user`.
+
+Ответ `register`/`login`:
+
 ```json
 {
-  "user": {
-    "id": 1,
-    "login": "username",
-    "created_at": "2024-01-01T00:00:00Z"
-  },
+  "user": { "id": 1, "login": "gamemaster", "created_at": "..." },
   "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
 }
 ```
 
----
+Валидация (DTO):
+- `login` — строка, 3–30 символов, только `[a-zA-Z0-9_]` (только при регистрации).
+- `password` — строка, 6–50 символов.
 
-#### Games Controller (`/games`)
+#### Games (`/games`)
 
-| Метод | Endpoint | Описание | Auth | Cache |
-|-------|----------|----------|------|-------|
-| GET | `/games` | Список игр с фильтрацией | ❌ | 300s |
-| GET | `/games/:id` | Детали игры | ❌ | 3600s |
-| POST | `/games/:id/like` | Поставить лайк | ✅ | - |
-| DELETE | `/games/:id/like` | Убрать лайк | ✅ | - |
-| POST | `/games/:id/dislike` | Дизлайк | ✅ | - |
-| DELETE | `/games/:id/dislike` | Убрать дизлайк | ✅ | - |
-| POST | `/games/:id/wishlist` | Добавить в wishlist | ✅ | - |
-| DELETE | `/games/:id/wishlist` | Удалить из wishlist | ✅ | - |
-| POST | `/games/:id/rate` | Оценка (1-10) | ✅ | - |
-| DELETE | `/games/:id/rate` | Удалить оценку | ✅ | - |
-| GET | `/games/:id/my-rating` | Моя оценка | ✅ | - |
-| POST | `/games/:id/status` | Статус прохождения | ✅ | - |
-| POST | `/games/:id/purchase` | Статус покупки | ✅ | - |
+| Метод | Endpoint | Auth | Кэш | Описание |
+|-------|----------|------|-----|----------|
+| GET | `/games` | ❌ | 300 c | Список игр с фильтрами |
+| GET | `/games/popular` | ❌ | — | Популярные игры (по `-added`) |
+| GET | `/games/similar/:gameId` | ❌ | — | Похожие игры (по жанрам) |
+| GET | `/games/:id` | ❌ | 3600 c | Детали игры + скриншоты |
+| POST/DELETE | `/games/:id/like` | ✅ | — | Поставить / убрать лайк |
+| POST/DELETE | `/games/:id/dislike` | ✅ | — | Поставить / убрать дизлайк |
+| POST/DELETE | `/games/:id/wishlist` | ✅ | — | Добавить / убрать из wishlist |
+| POST/DELETE | `/games/:id/rate` | ✅ | — | Оценить (1–10) / удалить оценку |
+| GET | `/games/:id/my-rating` | ✅ | — | Моя оценка игры |
+| POST | `/games/:id/status` | ✅ | — | Статус прохождения |
+| POST | `/games/:id/purchase` | ✅ | — | Статус покупки |
 
-**Параметры GET `/games`:**
-- `page` (default: 1)
-- `pageSize` (default: 20)
-- `search` — поисковый запрос
-- `ordering` — сортировка (`-rating`, `-added`, `-released`)
-- `genres` — ID жанров через запятую
-- `platforms` — ID платформ
-- `tags` — ID тегов
-- `dates` — диапазон дат выхода
-- `developers` — ID разработчиков
-- `publishers` — ID издателей
+Кэширование `GET /games` и `GET /games/:id` реализовано через `CacheInterceptor`
++ `@CacheTTL(...)` (хранилище — Redis).
 
-**Пример ответа GET `/games`:**
+Query-параметры `GET /games`:
+
+| Параметр | По умолчанию | Описание |
+|----------|--------------|----------|
+| `page` | `1` | Номер страницы |
+| `pageSize` | `20` | Размер страницы |
+| `search` | — | Поиск по названию |
+| `ordering` | `-rating` | Сортировка (`-rating`, `-added`, `-released`, …) |
+| `genres` | — | ID/slug жанров через запятую |
+| `platforms` | — | ID платформ |
+| `tags` | — | ID тегов |
+| `dates` | — | Диапазон дат, напр. `2020-01-01,2020-12-31` |
+| `developers` | — | ID разработчиков |
+| `publishers` | — | ID издателей |
+
+Тело для действий (`like`/`dislike`/`wishlist`) — `GameMetaDto`:
+
 ```json
 {
-  "count": 500000,
-  "next": "https://api.rawg.io/games?page=2",
-  "previous": null,
-  "results": [
-    {
-      "id": 12345,
-      "slug": "the-witcher-3",
-      "name": "The Witcher 3: Wild Hunt",
-      "released": "2015-05-19",
-      "background_image": "https://...",
-      "rating": 4.9,
-      "metacritic": 93,
-      "genres": [{ "id": 4, "name": "Action" }],
-      "tags": [...],
-      "added": 15000
-    }
-  ]
+  "gameName": "Cyberpunk 2077",
+  "gameImage": "https://media.rawg.io/.../game.jpg",
+  "genres": [{ "id": 4, "name": "Action" }],
+  "tags": [{ "id": 31, "name": "Singleplayer" }]
 }
 ```
 
----
+Для оценки — `RateGameDto`: те же поля + `rating: number` (1–10).
+Для статусов — `UpdateGameStatusDto` (`status`: `not_played|playing|completed|dropped`)
+и `UpdatePurchaseDto` (`purchase`: `owned|not_owned|want_to_buy`).
 
-#### swipes Controller (`/swipes`)
+#### Swipes (`/swipes`)
 
-| Метод | Endpoint | Описание | Auth |
-|-------|----------|----------|------|
-| GET | `/swipes/swipes` | Игры для свайпов | ✅ |
-| POST | `/swipes/swipe-action/batch` | Пакетная отправка свайпов | ✅ |
-| GET | `/swipes/popular` | Популярные игры | ✅ |
-| GET | `/swipes/similar/:gameId` | Похожие игры | ✅ |
+| Метод | Endpoint | Auth | Описание |
+|-------|----------|------|----------|
+| GET | `/swipes` | ✅ | Случайные игры для свайпов. Query: `limit` (10), `exclude` (CSV id) |
+| POST | `/swipes/swipe-action/batch` | ✅ | Пачка действий `{ actions: [{ gameId, action, gameName, ... }] }` |
 
-**Логика свайпов (`GET /swipes/swipes`):**
-1. Получает ID игр, с которыми пользователь уже взаимодействовал
-2. Делает **3 параллельных запроса** к случайным страницам (1-10) RAWG API
-3. Фильтрует игры по критериям:
-   - `rating >= 4.0`
-   - `background_image` существует
-   - Не входит в список просмотренных
-4. Если не хватило — делает ещё 2 запроса (страницы 11-15)
-5. Fallback: любые популярные игры с картинкой
+Ответ `GET /swipes`:
 
-**Пример ответа:**
 ```json
-{
-  "success": true,
-  "games": [
-    {
-      "id": 12345,
-      "name": "Game Name",
-      "background_image": "https://...",
-      "rating": 4.5,
-      "genres": [...],
-      "tags": [...]
-    }
-  ],
-  "hasMore": true
-}
+{ "success": true, "games": [ /* … */ ], "hasMore": true }
 ```
 
-**POST `/swipes/swipe-action/batch`:**
-```json
-{
-  "actions": [
-    {
-      "gameId": 12345,
-      "gameName": "Game Name",
-      "gameImage": "https://...",
-      "genres": [{"id": "1", "name": "Action"}],
-      "tags": [...],
-      "action": "like"
-    }
-  ]
-}
-```
+#### Users (`/users`)
 
----
+| Метод | Endpoint | Auth | Описание |
+|-------|----------|------|----------|
+| GET | `/users/me` | ✅ | `{ user, profile }` текущего пользователя |
+| PUT | `/users/me` | ✅ | Обновить логин/пароль |
+| PUT | `/users/me/profile` | ✅ | Обновить `name`, `avatar_url`, `bio` |
+| GET | `/users/me/games` | ✅ | Все действия пользователя (полные записи) |
+| GET | `/users/:id` | ❌ | Публичный профиль |
 
-#### Users Controller (`/users`)
+#### Preferences (`/preferences`)
 
-| Метод | Endpoint | Описание | Auth |
-|-------|----------|----------|------|
-| GET | `/users/me` | Мой профиль | ✅ |
-| PUT | `/users/me` | Обновить пользователя | ✅ |
-| PUT | `/users/me/profile` | Обновить профиль | ✅ |
-| GET | `/users/me/games` | Мои игры | ✅ |
-| GET | `/users/:id` | Публичный профиль | ❌ |
+| Метод | Endpoint | Auth | Кэш | Описание |
+|-------|----------|------|-----|----------|
+| GET | `/preferences/game-actions` | ✅ | 60 c | Компактный список действий пользователя |
 
----
+`game-actions` возвращает урезанный набор полей
+(`game_id, action_type, rating, completion_status, purchase_status`, лимит 500),
+который фронтенд раскладывает в карту состояний игр.
 
 ### 🔌 RAWG Proxy
 
-**Файл:** `apps/backend/src/games/rawg-proxy.ts`
+Файл `games/rawg-proxy.ts` — единственная точка обращения к RAWG.
 
-Backend **НЕ обращается напрямую** к RAWG API. Вместо этого используется внешний proxy:
-
-```typescript
+```ts
 const RAWG_PROXY_URL = 'https://playpulse-rawg-proxy.vercel.app/api/rawg';
 
-export async function fetchFromRawgProxy(
-  httpService: HttpService,
-  endpoint: string,
-  params?: Record<string, any>
-) {
-  const url = `${RAWG_PROXY_URL}/${endpoint}?${query.toString()}`;
-  const response = await firstValueFrom(httpService.get(url));
-  return response.data;
+export async function fetchFromRawgProxy(httpService, endpoint, params?) {
+  // чистит пустые параметры, собирает query, делает GET с таймаутом 15с,
+  // логирует URL и подробности ошибки, пробрасывает исключение наверх
 }
 ```
 
-**Причины использования proxy:**
-- ✅ RAWG API требует API key — он хранится на Vercel, а не в коде
-- ✅ Rate limiting обрабатывается на стороне proxy
-- ✅ Возможность кэширования на уровне proxy
-- ✅ Защита от CORS проблем
+Особенности:
+- Пустые/`null`/`''` параметры отбрасываются перед формированием query.
+- Таймаут запроса — 15 секунд.
+- Сервисы (`GamesService`, `SwipesService`) ловят ошибку и возвращают «мягкий»
+  результат (пустой список / fallback), чтобы не ронять API.
 
----
+### Фильтрация качества и похожие игры
 
-### 💾 Система действий пользователя
+`GamesService` не отдаёт сырой ответ RAWG, а прогоняет его через эвристики:
 
-Все действия пользователя сохраняются в таблице `user_game_actions` через `PreferencesService`.
+- **`meetsQualityThresholds`** — отбрасывает игры без названия/картинки, с
+  `rating < 3`, а также малопопулярные (`added < 100` при `rating < 4.3`).
+- **`calculateHybridScore`** — для сортировки по рейтингу учитывает популярность:
+  `rating * (1 + log10(added + 1) / 4)`.
+- **`getSimilarGames`** — берёт целевую игру из таблицы `games` (Supabase), считает
+  «похожесть» по числу общих жанров (+ бонусы за рейтинг/metacritic) и сортирует.
+  Если игры нет в БД — fallback на RAWG (`getSimilarGamesFromRawg`), затем на
+  `getPopularGames`.
+- **`getPopularGames`** — топ по `-added` с фильтром `rating >= 3.5` и наличием картинки.
 
-**Типы действий:**
-- `like` — лайк игре
-- `dislike` — дизлайк
-- `wishlist` — добавить в желаемое
-- `rate` — оценка (1-10)
-- `status_change` — статус прохождения
-- `purchase_change` — статус покупки
+### Действия пользователя
 
-**Upsert логика:** Используется `upsert` с конфликтом по `(user_id, game_id, action_type)`, что позволяет обновлять существующие записи.
+Вся история действий хранится в таблице `user_game_actions`, запись идёт через
+`PreferencesService` с использованием **upsert** по уникальному ключу
+`(user_id, game_id, action_type)`:
 
-**Пример записи:**
-```json
-{
-  "user_id": 1,
-  "game_id": 12345,
-  "game_name": "The Witcher 3",
-  "game_image": "https://...",
-  "action_type": "like",
-  "rating": null,
-  "genres": [{"id": "4", "name": "Action"}],
-  "tags": [...],
-  "completion_status": "not_played",
-  "purchase_status": "not_owned"
-}
-```
+| Тип (`action_type`) | Метод сервиса |
+|---------------------|---------------|
+| `like` | `processGameAction(..., 'like')` (снимает конфликтующий `dislike`) |
+| `dislike` | `processGameAction(..., 'dislike')` (снимает конфликтующий `like`) |
+| `wishlist` | `processGameAction(..., 'wishlist')` |
+| `rate` | `processGameRating(...)` (поле `rating`) |
+| `status_change` | `updateGameCompletionStatus(...)` (поле `completion_status`) |
+| `purchase_change` | `updatePurchaseStatus(...)` (поле `purchase_status`) |
+
+Удаление действия — `removeGameAction(userId, gameId, actionType)`.
+Средняя оценка — `getUserAverageRating` (усреднение всех записей `rate`).
 
 ---
 
 ## 🎨 Frontend (Next.js)
 
-### 📄 Страницы
+### Два механизма проксирования
 
-#### 1. **Главная страница** (`/app/page.tsx`)
-- Приветственный экран
-- Навигация к основным разделам
-- Статистика платформы
+Это самая важная деталь для понимания фронтенда. Запрос с клиента на `/api/...`
+обрабатывается **одним из двух** способов:
 
-#### 2. **Страница свайпов** (`/app/swipes/page.tsx`) ⭐
-**Ключевые особенности:**
-- Tinder-like интерфейс для открытия игр
-- Загрузка игр батчами по 10 штук
-- **Batch-отправка действий** — свайпы накапливаются и отправляются пачкой
-- Prefetch следующей пачки при приближении к концу
-- Отправка через `sendBeacon` при закрытии вкладки
-- Таймаут 8 секунд на загрузку
-- Исключение уже просмотренных игр
+1. **Явные Route Handlers** (`src/app/api/**/route.ts`).
+   Они достают JWT из **httpOnly-cookie** `token`, подставляют заголовок
+   `Authorization: Bearer ...` и форвардят запрос на бэкенд. Так работают, например,
+   `/api/auth/*`, `/api/games/:id/like`, `/api/users/me`, `/api/preferences/game-actions`.
 
-**Настройки батчинга:**
-```typescript
-const BATCH_SIZE = 10;
-const BATCH_FLUSH_INTERVAL = 5000; // 5 секунд
-const MAX_BATCH_SIZE = 10;
-const PREFETCH_THRESHOLD = 5;
-```
+2. **Глобальный rewrite** из `next.config.ts`:
 
-**Жесты:**
-- → Свайп вправо: **Like**
-- ← Свайп влево: **Dislike**
-- ↑ Свайп вверх: **Пропустить**
+   ```ts
+   async rewrites() {
+     return [{ source: '/api/:path*', destination: 'http://localhost:3001/:path*' }];
+   }
+   ```
 
-#### 3. **Каталог игр** (`/app/games/page.tsx`)
-- Сетка игр с пагинацией
-- Поиск по названию
-- Фильтрация по жанрам, платформам, тегам
-- Сортировка по рейтингу, дате, популярности
+   Rewrite применяется **после** файловых маршрутов (`afterFiles`), то есть служит
+   «запасным» прямым proxy на бэкенд для всех `/api/*`, под которые **нет** своего
+   route handler.
 
-#### 4. **Детали игры** (`/app/games/[id]/page.tsx`)
-- Полная информация об игре
-- Скриншоты (галерея)
-- Трейлеры
-- Жанры, теги, платформы
-- Кнопки действий (like, dislike, wishlist, rate, status, purchase)
-- Блок похожих игр
+Из-за этого часть фич ходит мимо явных handler'ов, прямо через rewrite:
 
-#### 5. **Профиль пользователя** (`/app/profile/page.tsx`)
-- Информация о пользователе
-- Статистика (средний рейтинг, количество игр)
-- Вкладки:
-  - Любимые игры
-  - Играю сейчас
-  - Завершённые
-  - Брошенные
-  - Wishlist
-  - Оценённые
-- Настройки профиля (аватар, био, имя)
+| Запрос клиента | Обработчик | Куда уходит на бэкенд |
+|----------------|-----------|------------------------|
+| `GET /api/games?...` | route handler `games/route.ts` | `GET /games` |
+| `GET /api/swipes?limit=&exclude=` | **rewrite** (своего handler нет) | `GET /swipes` |
+| `POST /api/swipes/swipe-action/batch` | **rewrite** | `POST /swipes/swipe-action/batch` |
+| `GET /api/games/similar/:id` | **rewrite** (своего handler нет) | `GET /games/similar/:id` |
 
-#### 6. **Авторизация** (`/app/auth/page.tsx`)
-- Формы входа и регистрации
-- Переключение между формами
+В этих случаях токен передаётся не из cookie, а **явным заголовком** `Authorization`,
+который клиентский код добавляет сам (он берёт `token` из `AuthContext`).
 
-#### 7. **Новости** (`/app/news/page.tsx`)
-- RSS лента игровых новостей
-- Панель источников (RssSourcesPanel)
+> ⚠️ В каталоге `src/app/api/recommendations/*` есть отдельные route handlers
+> (`swipes`, `popular`, `similar`, `swipe-action`), но реальные страницы их **не
+> используют** (свайпы ходят на `/api/swipes`, похожие — на `/api/games/similar`).
+> Часть из них к тому же ссылается на несуществующие бэкенд-маршруты
+> (`/swipes/popular`, `/swipes/similar`, `/swipes/swipe-action`). Это legacy-код.
 
----
+### Страницы
 
-### 🌐 API Routes Proxy Layer
+| Маршрут | Файл | Описание |
+|---------|------|----------|
+| `/` | `app/page.tsx` | Главная: hero + подборки (Популярное/Action/RPG/Indie) + блок новостей. Грузит данные параллельно через `/api/games?...` и `/api/news/rss` |
+| `/games` | `app/games/page.tsx` → `GamesPageContent.tsx` | Каталог: поиск, фильтры (жанры/платформы/теги/даты), сортировка, пагинация |
+| `/games/[id]` | `app/games/[id]/page.tsx` | Детали игры: описание, скриншоты/трейлеры, кнопки действий, блок похожих игр (`/api/games/similar/:id`), цены (`/api/crop-image` для логотипов магазинов) |
+| `/swipes` | `app/swipes/page.tsx` | ⭐ Tinder-свайпы. Требует авторизации (иначе `AuthPopup`) |
+| `/profile` | `app/profile/page.tsx` | Профиль: шапка, статистика (`StatsCharts`), сетка игр пользователя, модалка настроек. Защищён `middleware.ts` |
+| `/news` | `app/news/page.tsx` | Лента новостей с бесконечным скроллом и панелью источников |
+| `/auth` | `app/auth/page.tsx` | Переключение между формами входа/регистрации. Учитывает `?tab=` и `?redirect=` |
+| `*` (404) | `app/not-found.tsx` | Простая страница «404» |
 
-**Это критически важная часть архитектуры!**
+Корневая разметка: `layout.tsx` подключает шрифты/иконки и рендерит `ClientLayout`,
+который оборачивает приложение в `AuthProvider` → `GameActionsProvider` и выводит
+боковую навигацию `NavigationBlock`.
 
-Все запросы от клиента идут **НЕ напрямую** на backend, а через Next.js API Routes.
+### API Routes (proxy layer)
 
-#### Структура proxy маршрутов:
+Все маршруты лежат в `src/app/api`. Сводка:
 
-##### Auth Proxy
-| Frontend Route | Backend Target | Описание |
-|----------------|----------------|----------|
-| `POST /api/auth/login` | `POST /auth/login` | Вход |
-| `POST /api/auth/register` | `POST /auth/register` | Регистрация |
-| `POST /api/auth/logout` | `POST /auth/logout` | Выход |
-| `GET /api/auth/check` | - | Проверка сессии |
-| `GET /api/auth/validate` | `GET /auth/validate` | Валидация токена |
-| `POST /api/auth/sync` | - | Синхронизация состояния |
+#### Auth
+| Route | Метод | Логика |
+|-------|-------|--------|
+| `/api/auth/login` | POST | Форвардит на `/auth/login`, при успехе кладёт `token` (httpOnly) и `user` в cookie на 7 дней |
+| `/api/auth/register` | POST | Аналогично login |
+| `/api/auth/logout` | POST | Удаляет cookie `token` и `user` (бэкенд не вызывается) |
+| `/api/auth/check` | GET | Проверяет cookie + дёргает `/auth/validate`; есть fallback на cookie `user` |
+| `/api/auth/validate` | GET | Проверяет токен на бэкенде, отдаёт `{ valid }` |
+| `/api/auth/sync` | POST | Записывает переданные `token`/`user` в cookie |
 
-##### Games Proxy
-| Frontend Route | Backend Target | Описание |
-|----------------|----------------|----------|
-| `GET /api/games` | `GET /games` | Список игр |
-| `GET /api/games/:id` | `GET /games/:id` | Детали игры |
-| `POST /api/games/:id/like` | `POST /games/:id/like` | Лайк |
-| `POST /api/games/:id/dislike` | `POST /games/:id/dislike` | Дизлайк |
-| `POST /api/games/:id/rate` | `POST /games/:id/rate` | Оценка |
-| `POST /api/games/:id/wishlist` | `POST /games/:id/wishlist` | Wishlist |
-| `POST /api/games/:id/status` | `POST /games/:id/status` | Статус |
-| `POST /api/games/:id/purchase` | `POST /games/:id/purchase` | Покупка |
-| `GET /api/games/genres` | - | Список жанров |
-| `GET /api/games/platforms` | - | Список платформ |
+#### Games / Users / Preferences
+| Route | Методы | Куда |
+|-------|--------|------|
+| `/api/games` | GET | `/games` (форвард query, `Cache-Control: no-store`) |
+| `/api/games/[id]` | GET | `/games/:id` |
+| `/api/games/[id]/like` | POST, DELETE | `/games/:id/like` (читает cookie-токен) |
+| `/api/games/[id]/dislike` | POST, DELETE | `/games/:id/dislike` |
+| `/api/games/[id]/wishlist` | POST, DELETE | `/games/:id/wishlist` |
+| `/api/games/[id]/rate` | POST, DELETE | `/games/:id/rate` |
+| `/api/games/[id]/status` | POST | `/games/:id/status` |
+| `/api/games/[id]/purchase` | POST | `/games/:id/purchase` |
+| `/api/games/genres` | GET | **Хардкод-список** жанров (RAWG id) |
+| `/api/games/platforms` | GET | Список из `lib/platforms.ts` |
+| `/api/users/me` | GET, PUT | `/users/me` |
+| `/api/users/me/games` | GET | `/users/me/games` |
+| `/api/users/me/profile` | PUT | `/users/me/profile` |
+| `/api/preferences/game-actions` | GET | `/preferences/game-actions` |
 
-##### swipes Proxy
-| Frontend Route | Backend Target | Описание |
-|----------------|----------------|----------|
-| `GET /api/swipes/swipes` | `GET /swipes/swipes` | Свайпы |
-| `POST /api/swipes/swipe-action` | `POST /swipes/swipe-action` | Одиночное действие |
-| `POST /api/swipes/swipe-action/batch` | `POST /swipes/swipe-action/batch` | Пакет |
-| `GET /api/swipes/popular` | `GET /swipes/popular` | Популярное |
-| `GET /api/swipes/similar/:id` | `GET /swipes/similar/:id` | Похожее |
+#### Внешние интеграции (без бэкенда)
+| Route | Метод | Логика |
+|-------|-------|--------|
+| `/api/news/rss` | GET, POST | Парсит RSS-ленты на сервере (см. [ниже](#-лента-новостей-rss)) |
+| `/api/deals` | GET | Прокси к `plati.io` (`?q=` обязателен), кэш 1 час — цены/предложения |
+| `/api/crop-image` | GET | Через `sharp` авто-обрезает прозрачные края логотипов магазинов с `graph.digiseller.com` |
+| `/api/test` | — | Тестовый/служебный endpoint |
 
-##### Users Proxy
-| Frontend Route | Backend Target | Описание |
-|----------------|----------------|----------|
-| `GET /api/users/me` | `GET /users/me` | Мой профиль |
-| `PUT /api/users/me` | `PUT /users/me` | Обновить |
-| `GET /api/users/me/games` | `GET /users/me/games` | Мои игры |
-| `GET /api/users/me/profile` | - | Профиль данные |
+### Компоненты
 
-##### Preferences Proxy
-| Frontend Route | Backend Target | Описание |
-|----------------|----------------|----------|
-| `GET /api/preferences/game-actions` | - | Все действия пользователя |
+| Компонент | Файл | Назначение |
+|-----------|------|------------|
+| `NavigationBlock` | `NavigationBlock/` | Боковое меню, умеет сворачиваться (передаёт `onCollapseChange`) |
+| `GameCard` | `GameCard/` | Карточка игры в сетке; подтягивает среднюю цену через `getDealsWithAverage` |
+| `GamesGrid` | `GamesGrid/` | Сетка карточек |
+| `SwipeCard` | `SwipeCard/` | Полноэкранная карта свайпа. Drag через Pointer Events, определение направления `left/right/up` по порогам смещения, попап с полной инфой |
+| `GameActions` | `GameActions/` | Кнопки like/dislike/wishlist/rate/status/purchase. **Оптимистичные апдейты** через `useGameActions`, откат при ошибке запроса |
+| `StarRating` | `StarRating/StarRaing.tsx` | Интерактивная оценка звёздами, шлёт `POST/DELETE /api/games/:id/rate` |
+| `ScreenshotGallery` | `ScreenshotGallery/` | Галерея скриншотов игры |
+| `StatsCharts` | `StatsCharts/` | Статистика профиля; рисует собственные `BarChart`/`PieChart` на SVG/CSS |
+| `SearchInput` | `SearchInput/` | Поле поиска (debounce) |
+| `NewsCard` | `NewsCard/` | Карточка новости (варианты `medium/tall/wide/large`) |
+| `RssSourcesPanel` | `RssSourcesPanel/` | Управление источниками RSS (вкл/выкл, добавление, удаление) |
+| `Skeleton` | `Skeleton/` | `SkeletonBlock` / `SkeletonText` для состояний загрузки |
+| `AuthGuard` | `AuthGuard/` | Защита контента: редирект на `/auth` или показ `AuthPopup` |
+| `AuthPopup` | `AuthPopup/` | Модалка «требуется авторизация» |
+| `LoginForm` / `RegisterForm` | `LoginForm/`, `RegisterForm/` | Формы входа/регистрации (используют `useAuth`) |
+| `profile/ProfileHeader` | `profile/` | Шапка профиля с аватаром, открытие настроек |
+| `profile/ProfileGamesGrid` | `profile/` | Сетка игр пользователя с фильтрами по статусам |
+| `profile/ProfileGameCard` | `profile/` | Карточка игры в профиле |
+| `profile/ProfileSettingsModal` | `profile/` | Модалка редактирования профиля |
 
-##### Другие Proxy
-| Frontend Route | Описание |
-|----------------|----------|
-| `GET /api/news/rss` | RSS новости (парсинг на сервере) |
-| `GET /api/deals` | Скидки на игры |
-| `POST /api/crop-image` | Обрезка аватара |
-| `GET /api/test` | Тестовый endpoint |
+> Компонента `SwipeControls` в проекте **нет** — управление свайпами реализовано
+> жестами внутри `SwipeCard` и кнопками на самой странице `/swipes`.
 
----
+### Контексты
 
-#### Пример реализации proxy (`/api/games/route.ts`):
+#### `AuthContext` (`contexts/AuthContext.tsx`)
 
-```typescript
-export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
-  const backendUrl = new URL(`${BACKEND_URL}/games`);
-  
-  // Пробрасываем все параметры на backend
-  searchParams.forEach((value, key) => {
-    backendUrl.searchParams.set(key, value);
-  });
+Глобальное состояние аутентификации. Предоставляет:
 
-  const response = await fetch(backendUrl.toString(), {
-    method: "GET",
-    headers: { "Accept": "application/json" },
-  });
+`user`, `profile`, `token`, `isAuthenticated`, `isLoading`,
+`login(login, password)`, `register(login, password)`, `logout()`,
+`updateUser()`, `updateProfile()`, `refreshProfile()`.
 
-  const text = await response.text();
-  return new NextResponse(text, {
-    status: response.status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-```
+Логика инициализации:
+1. При старте дергает `/api/auth/check` (серверная проверка через cookie).
+2. Если сервер не подтвердил — fallback на `localStorage` (`token`/`user`/`profile`).
+3. Данные дублируются в `localStorage` для мгновенного восстановления сессии.
 
-**Преимущества такой архитектуры:**
-1. **Безопасность**: Токен хранится в cookies, не передаётся явно в клиентском коде
-2. **CORS**: Нет проблем с cross-origin запросами
-3. **Кэширование**: Можно кэшировать на уровне Next.js
-4. **Трансформация**: Можно модифицировать ответы перед отправкой клиенту
-5. **Rate Limiting**: Защита backend от прямых запросов
+#### `GameActionsContext` (`contexts/GameActionsContexts.tsx`)
 
----
+Карта состояний игр (`Record<gameId, GameAction>`), где `GameAction`:
 
-### 🧩 Компоненты
-
-#### Основные компоненты (19 шт.)
-
-| Компонент | Путь | Описание |
-|-----------|------|----------|
-| `GameCard` | `components/GameCard/` | Карточка игры в сетке |
-| `GamesGrid` | `components/GamesGrid/` | Сетка игр с пагинацией |
-| `SwipeCard` | `components/SwipeCard/` | Карта для свайпа (полный экран) |
-| `SwipeControls` | `components/SwipeControls/` | Кнопки управления свайпами |
-| `GameActions` | `components/GameActions/` | Кнопки действий (like, rate, etc.) |
-| `SearchInput` | `components/SearchInput/` | Поле поиска с debounce |
-| `StarRating` | `components/StarRating/` | Интерактивный рейтинг (звёзды) |
-| `ScreenshotGallery` | `components/ScreenshotGallery/` | Галерея скриншотов |
-| `NewsCard` | `components/NewsCard/` | Карточка новости |
-| `StatsCharts` | `components/StatsCharts/` | Графики статистики |
-| `NavigationBlock` | `components/NavigationBlock/` | Навигационное меню |
-| `RssSourcesPanel` | `components/RssSourcesPanel/` | Панель RSS источников |
-| `AuthGuard` | `components/AuthGuard/` | HOC для защиты роутов |
-| `AuthPopup` | `components/AuthPopup/` | Модальное окно авторизации |
-| `LoginForm` | `components/LoginForm/` | Форма входа |
-| `RegisterForm` | `components/RegisterForm/` | Форма регистрации |
-
-#### Профиль компоненты (4 шт.)
-
-| Компонент | Описание |
-|-----------|----------|
-| `ProfileHeader` | Шапка профиля с аватаром и статистикой |
-| `ProfileGamesGrid` | Сетка игр пользователя |
-| `ProfileGameCard` | Карточка игры в профиле |
-| `ProfileSettingsModal` | Модальное окно настроек |
-
----
-
-### 🔄 Contexts & Hooks
-
-#### AuthContext (`contexts/AuthContext.tsx`)
-**Предоставляет:**
-- `user` — текущий пользователь
-- `profile` — профиль пользователя
-- `token` — JWT токен
-- `isAuthenticated` — флаг авторизации
-- `isLoading` — статус загрузки
-- `login(login, password)` — функция входа
-- `register(login, password)` — функция регистрации
-- `logout()` — функция выхода
-- `updateUser(userData)` — обновление пользователя
-- `updateProfile(profileData)` — обновление профиля
-- `refreshProfile()` — перезагрузка профиля
-
-**Логика:**
-1. При загрузке проверяет сессию через `/api/auth/check`
-2. Сохраняет токен и данные в localStorage
-3. Автообновление профиля при изменениях
-
----
-
-#### GameActionsContext (`contexts/GameActionsContexts.tsx`)
-**Предоставляет:**
-- `actions` — объект действий по ID игр
-- `setGameAction(gameId, action)` — установка действия
-- `isLoading` — статус загрузки
-
-**Структура actions:**
-```typescript
+```ts
 type GameAction = {
   liked: boolean;
   disliked: boolean;
@@ -797,229 +541,224 @@ type GameAction = {
 };
 ```
 
-**Особенности:**
-- Кэширование в sessionStorage (5 минут)
-- Дедупликация запросов (pendingRequests Map)
-- Автообновление при смене маршрута (debounce 100ms)
-- Таймаут 8 секунд на запрос
+Особенности:
+- Загрузка действий из `/api/preferences/game-actions` и раскладка по `action_type`.
+- **Кэш в `sessionStorage`** (ключ `game_actions_${token}`) на 5 минут.
+- **Дедупликация** одновременных запросов через `pendingRequests: Map`.
+- Перезагрузка при смене маршрута с debounce 100 мс.
+- Таймаут запроса 8 секунд (`AbortController`).
+- `setGameAction(gameId, partial)` — оптимистичное локальное обновление (его и
+  использует `GameActions` до подтверждения сервером).
 
----
+### Сервисы, хуки и утилиты
 
-#### Custom Hooks
-
-**`useMediaActions`** (`hooks/useMediaActions.ts`)
-- Управление медиа-контентом (скриншоты, трейлеры)
-
-**Сервисы:**
-- `gameService.ts` — утилиты для работы с играми, включая `proxifyImage()`
-- `scrollService.ts` — управление скроллом
-
----
-
-## 🗄 База данных (Supabase)
-
-### Таблицы
-
-#### 1. **users**
-```sql
-CREATE TABLE users (
-  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  login VARCHAR(255) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  created_at TIMESTAMP DEFAULT NOW()
-);
-```
-
-#### 2. **user_profiles**
-```sql
-CREATE TABLE user_profiles (
-  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  user_id INTEGER REFERENCES users(id),
-  name VARCHAR(255),
-  avatar_url TEXT,
-  bio TEXT,
-  preferred_language VARCHAR(10) DEFAULT 'ru',
-  total_likes INTEGER DEFAULT 0,
-  total_dislikes INTEGER DEFAULT 0,
-  total_games_added INTEGER DEFAULT 0
-);
-```
-
-#### 3. **user_game_actions** ⭐
-Основная таблица для хранения всех взаимодействий пользователя с играми.
-
-```sql
-CREATE TABLE user_game_actions (
-  id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-  user_id INTEGER REFERENCES users(id),
-  game_id INTEGER NOT NULL,
-  game_name VARCHAR(255),
-  game_image TEXT,
-  action_type VARCHAR(50) NOT NULL, -- like, dislike, wishlist, rate, status_change, purchase_change
-  rating INTEGER,
-  genres JSONB DEFAULT '[]',
-  tags JSONB DEFAULT '[]',
-  completion_status VARCHAR(50) DEFAULT 'not_played',
-  purchase_status VARCHAR(50) DEFAULT 'not_owned',
-  created_at TIMESTAMP DEFAULT NOW(),
-  updated_at TIMESTAMP DEFAULT NOW(),
-  
-  UNIQUE(user_id, game_id, action_type) -- Для upsert
-);
-```
-
-**Индексы:**
-```sql
-CREATE INDEX idx_user_game_actions_user_id ON user_game_actions(user_id);
-CREATE INDEX idx_user_game_actions_game_id ON user_game_actions(game_id);
-CREATE INDEX idx_user_game_actions_action_type ON user_game_actions(action_type);
-```
-
-#### 4. **games** (кэш)
-```sql
-CREATE TABLE games (
-  rawg_id INTEGER PRIMARY KEY,
-  name VARCHAR(255),
-  slug VARCHAR(255),
-  released DATE,
-  background_image TEXT,
-  rating DECIMAL(3,2),
-  metacritic INTEGER,
-  genres JSONB,
-  tags JSONB,
-  screenshots JSONB,
-  created_at TIMESTAMP DEFAULT NOW()
-);
-```
+- **`services/gameService.ts`** — основной слой работы с играми на клиенте:
+  `gameService()` (каталог с фильтрами), `getGameById`, `getGenres`, `getPlatforms`,
+  `getDealsWithAverage` (цены через `/api/deals`), `searchGames`, `getPopularGames`,
+  `getNewGames`, а также **`proxifyImage()`** — оборачивает URL картинки в внешний
+  image-proxy `https://playpulse-rawg-proxy.vercel.app/api/image?url=...`.
+  Базовый префикс запросов — `API_BASE = "/api"`.
+- **`services/scrollService.ts`** — управление прокруткой.
+- **`hooks/useMediaActions.ts`** — работа с медиа (скриншоты/трейлеры) на странице игры.
+- **`lib/platforms.ts`** — справочник родительских платформ (`PARENT_PLATFORMS_FOR_UI`).
+- **`lib/supabase.ts`** — клиент Supabase для фронтенда
+  (`NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY`).
 
 ---
 
 ## 🔐 Аутентификация и JWT
 
-### Flow аутентификации
+### Поток
 
 ```
-1. Регистрация/Вход
-   Client → POST /api/auth/login → Backend
-   Backend: bcrypt.compare(password, hash)
-   Backend: JWT.sign({ sub: userId, login })
-   Backend → { user, token } → Client
-   Client: localStorage.setItem('token', token)
+Регистрация / вход:
+  Browser → POST /api/auth/login → (Next.js) → POST /auth/login → (NestJS)
+  NestJS: bcrypt.compare(password, hash) → JWT.sign({ sub, login })
+  Next.js: кладёт token (httpOnly cookie) + user (cookie), отдаёт { user, token } клиенту
+  Client: дублирует token/user в localStorage (AuthContext)
 
-2. Защищённый запрос
-   Client → GET /api/games
-   Next.js API Route: читает токен из cookies
-   Next.js → GET /games + Authorization: Bearer token
-   Backend: JWT Strategy валидирует токен
-   Backend → данные → Client
+Защищённый запрос:
+  Browser → /api/games/:id/like
+  Next.js route handler: читает cookie token → добавляет Authorization: Bearer → /games/:id/like
+  NestJS: JwtStrategy валидирует токен → пропускает запрос
 
-3. Выход
-   Client → POST /api/auth/logout
-   Client: localStorage.clear()
-   Client: redirect('/')
+Выход:
+  Browser → POST /api/auth/logout → Next.js удаляет cookie; Client чистит localStorage
 ```
 
-### JWT Конфигурация
+### Конфигурация JWT
 
-```typescript
-// auth.module.ts
-JwtModule.registerAsync({
-  useFactory: async (configService: ConfigService) => ({
-    secret: configService.get<string>('JWT_SECRET'),
-    signOptions: { expiresIn: '7d' }, // 7 дней
-  }),
-});
-```
+- Секрет — `JWT_SECRET` (**обязателен**; `AuthModule` бросает ошибку, если не задан).
+- Срок жизни токена — `7d`.
+- Payload — `{ sub: userId, login }`.
 
-### Guards
+### Guards и стратегия
 
-**JwtAuthGuard:**
-```typescript
-@UseGuards(AuthGuard('jwt'))
-@ApiBearerAuth()
-```
+- `JwtStrategy` — извлекает Bearer-токен, проверяет подпись, валидирует пользователя
+  в БД. Имеет **in-memory кэш пользователей на 5 минут**, чтобы не ходить в Supabase
+  на каждый запрос.
+- `JwtAuthGuard` (`guards/jwt-auth.guardl.ts`) — кидает 401 с понятным сообщением.
+- `OptionalJwtAuthGuard` (`guards/optional-jwt.ts`) — пропускает и анонимов
+  (возвращает `null` вместо ошибки).
 
-**OptionalJwt:**
-Разрешает доступ как авторизованным, так и анонимным пользователям.
+> Контроллеры используют `@UseGuards(AuthGuard('jwt'))` напрямую (а не кастомный
+> `JwtAuthGuard`).
 
 ---
 
 ## 🎮 Система свайпов
 
-### Алгоритм работы
+### На клиенте (`app/swipes/page.tsx`)
 
-1. **Инициализация**
-   - Пользователь заходит на `/swipes`
-   - Загружается первый батч (10 игр)
+Константы:
 
-2. **Запрос игр**
-   ```
-   GET /api/swipes/swipes?limit=10&exclude=123,456,789
-   ```
-   - `exclude` — ID уже просмотренных игр
-
-3. **Backend логика** (`swipeservice.getRandomGamesForSwipes`):
-   - Получает ID игр пользователя из БД
-   - Выбирает 3 случайные страницы из топ-10
-   - Параллельно запрашивает их через RAWG Proxy
-   - Фильтрует по критериям (rating >= 4.0, есть картинка)
-   - Перемешивает и возвращает
-
-4. **Свайп**
-   - Пользователь свайпает карту
-   - Действие добавляется в `pendingActions`
-   - Запускается анимация
-
-5. **Batch отправка**
-   - Каждые 5 секунд OR когда набралось 10 действий
-   - `POST /api/swipes/swipe-action/batch`
-   - При закрытии вкладки — `navigator.sendBeacon()`
-
-### Критерии качества игр для свайпов
-
-```typescript
-MIN_RATING = 4.0
-Требуется: background_image
-Исключаются: уже просмотренные игры
+```ts
+const BATCH_SIZE = 10;            // сколько игр грузим за раз
+const PREFETCH_THRESHOLD = 5;     // за сколько карт до конца подгружаем следующую пачку
+const BATCH_FLUSH_INTERVAL = 5000; // как часто отправляем накопленные действия (мс)
+const MAX_BATCH_SIZE = 10;        // максимум действий в пачке
 ```
 
-### Fallback сценарии
+Жесты (`SwipeCard`, Pointer Events):
+- → вправо — **Like**
+- ← влево — **Dislike**
+- ↑ вверх — **Пропустить (skip)**
 
-1. **Не хватило игр** → ещё 2 страницы (11-15)
-2. **Вообще нет игр** → любые популярные с картинкой
-3. **Ошибка API** → пустой массив (не ломает UI)
+Логика:
+1. Загрузка пачки: `GET /api/swipes?limit=10&exclude=<id,через,запятую>`
+   (заголовок `Authorization`). Уже просмотренные id передаются в `exclude`.
+2. Лайки/дизлайки копятся в `pendingActions` и отправляются пачкой:
+   - по таймеру каждые 5 секунд / при наборе `MAX_BATCH_SIZE`;
+   - при уходе со страницы — через `navigator.sendBeacon('/api/swipes/swipe-action/batch')`;
+   - также есть обработчик `visibilitychange`.
+3. Prefetch: когда до конца стопки остаётся ≤ 5 карт, грузится следующая пачка.
+
+### На сервере (`SwipesService.getRandomGamesForSwipes`)
+
+1. Берёт из `user_game_actions` все игры, с которыми пользователь уже
+   взаимодействовал, и объединяет с `exclude`.
+2. Делает **3 параллельных** запроса к случайным страницам (1–10) RAWG, сортировка
+   `-rating`.
+3. Фильтрует: `rating >= 4.0`, есть `background_image`, не в списке просмотренных.
+4. Если игр не хватило — ещё 2 случайные страницы (11–15).
+5. Если совсем пусто — fallback: любые популярные с картинкой (`-added`).
+6. Перемешивает и возвращает `limit` игр.
+
+При ошибке возвращается пустой массив — UI не ломается.
+
+---
+
+## 📰 Лента новостей (RSS)
+
+Реализована полностью на стороне Next.js (`/api/news/rss` + `api/news/rss/utils.ts`):
+
+- **`GET /api/news/rss`** — принимает `?sources=id1,id2&limit=50`, по умолчанию берёт
+  включённые источники из `DEFAULT_SOURCES`, тянет ленты **параллельно**, фильтрует,
+  сортирует по дате, перемешивает и режет по `limit`.
+- **`POST /api/news/rss`** — принимает `{ sources: [...] }` (используется страницей
+  новостей, где источники хранятся в `localStorage`).
+- **Парсинг** — через `@xmldom/xmldom`. Поддерживаются RSS и Atom: title, link,
+  description/summary, `content:encoded`, дата, картинка (`media:thumbnail`,
+  `media:content`, `enclosure`, `<img>` в контенте), категория, guid.
+- **Обход блокировок** — сначала прямой запрос с «браузерным» User-Agent, при неудаче
+  цепочка CORS-прокси (`allorigins`, `corsproxy.io`, `cors.bridged.cc`). Таймаут 15 с.
+
+Источники по умолчанию (`DEFAULT_SOURCES`): StopGame, Cubiq, GoHa.Ru, iGuides, DTF.
+
+На странице `/news`: бесконечный скролл (IntersectionObserver), панель источников
+(`RssSourcesPanel`) с сохранением выбора в `localStorage`, скелетоны при загрузке.
+
+---
+
+## 🗄 База данных (Supabase)
+
+Проект использует Supabase как PostgreSQL. Подключение — через серверный ключ
+(`SUPABASE_SERVICE_KEY`, иначе `SUPABASE_KEY`). При старте `SupabaseService`
+проверяет соединение запросом к `user_game_actions`.
+
+> ⚠️ В репозитории **нет SQL-миграций**. Схема ниже **восстановлена по коду**
+> (полям, которые читаются/пишутся сервисами) и приведена как ориентир, а не как
+> точный DDL. Реальные типы/ограничения настроены в самом Supabase.
+
+Таблицы, к которым обращается код:
+
+#### `users`
+Используемые поля: `id`, `login`, `password_hash`, `created_at`.
+
+#### `user_profiles`
+Используемые поля: `user_id`, `name`, `avatar_url`, `bio`, `preferred_language`,
+`total_likes`, `total_dislikes`, `total_games_added`
+(в коде также объявлены `favorite_genres`, `favorite_tags`).
+
+#### `user_game_actions` ⭐
+Главная таблица взаимодействий. Поля, которые пишет/читает `PreferencesService`:
+
+```
+user_id, game_id, game_name, game_image,
+action_type,          -- like | dislike | wishlist | rate | status_change | purchase_change
+rating,               -- для action_type = 'rate'
+genres (jsonb), tags (jsonb),
+completion_status,    -- not_played | playing | completed | dropped
+purchase_status,      -- owned | not_owned | want_to_buy
+created_at
+```
+
+Upsert идёт по уникальному ключу **`(user_id, game_id, action_type)`** — значит, для
+корректной работы в Supabase должен быть соответствующий unique constraint.
+
+#### `games`
+Кэш-таблица данных RAWG, читается в `getSimilarGames` / `getCachedGameById` /
+`searchCachedGames`. Поля: `rawg_id`, `name`, `slug`, `released`, `background_image`,
+`rating`, `metacritic`, `genres`, `tags`, `screenshots`, `added`.
 
 ---
 
 ## 🚀 Кэширование (Redis)
 
-### Настройка
+- Подключение настраивается в `app.module.ts` через `CacheModule` +
+  `cache-manager-redis-yet`, URL из `REDIS_URL` (по умолчанию
+  `redis://localhost:6379`).
+- Кэшируемые эндпоинты бэкенда:
 
-```typescript
-// app.module.ts
-CacheModule.registerAsync({
-  isGlobal: true,
-  useFactory: async () => ({
-    store: await redisStore({
-      url: process.env.REDIS_URL || 'redis://localhost:6379',
-    }),
-  }),
-});
-```
+| Endpoint | TTL |
+|----------|-----|
+| `GET /games` | 300 c |
+| `GET /games/:id` | 3600 c |
+| `GET /preferences/game-actions` | 60 c |
 
-### Кэшируемые endpoints
+- На фронтенде дополнительно кэшируются действия пользователя в `sessionStorage`
+  (5 минут) и список жанров/платформ — через `cache: "force-cache"` в `gameService`.
 
-| Endpoint | TTL | Примечание |
-|----------|-----|------------|
-| `GET /games` | 300s (5 мин) | Список игр |
-| `GET /games/:id` | 3600s (1 час) | Детали игры |
+---
 
-### Frontend кэширование
+## 🔑 Переменные окружения
 
-**sessionStorage** (GameActionsContext):
-- Ключ: `game_actions_${token}`
-- TTL: 5 минут
-- Данные: все действия пользователя
+### Backend (`apps/backend/.env`)
+
+| Переменная | Обяз. | Назначение |
+|------------|:----:|------------|
+| `SUPABASE_URL` | ✅ | URL проекта Supabase |
+| `SUPABASE_KEY` | ✅ | Anon/public ключ |
+| `SUPABASE_SERVICE_KEY` | ➖ | Service-role ключ (если задан — используется вместо `SUPABASE_KEY`) |
+| `JWT_SECRET` | ✅ | Секрет для подписи JWT (без него приложение не стартует) |
+| `REDIS_URL` | ➖ | URL Redis (по умолчанию `redis://localhost:6379`) |
+| `PORT` | ➖ | Порт API (по умолчанию `3001`) |
+| `FRONTEND_URL` | ➖ | Origin для CORS (по умолчанию `http://localhost:3000`) |
+
+### Frontend (`apps/frontend/.env.local`)
+
+| Переменная | Назначение |
+|------------|------------|
+| `NEXT_PUBLIC_API_URL` | URL бэкенда для route handlers (по умолчанию `http://localhost:3001`) |
+| `NEXT_PUBLIC_BACKEND_URL` | То же, используется в `/api/users/*` |
+| `BACKEND_URL` | Серверный URL бэкенда для `/api/games` |
+| `NEXT_PUBLIC_SUPABASE_URL` | URL Supabase (для `next/image` и клиента) |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Anon-ключ Supabase для фронтенда |
+
+> ⚠️ Файлов `.env.example` в репозитории нет (хотя `make env-setup` и docker-compose
+> на них ссылаются). Создайте `.env`/`.env.local` вручную по таблицам выше.
+> Хост из `NEXT_PUBLIC_API_URL` (по умолчанию `localhost:3001`) должен совпадать с
+> адресом из rewrite в `next.config.ts`.
 
 ---
 
@@ -1027,114 +766,96 @@ CacheModule.registerAsync({
 
 ### Требования
 - Node.js 18+
-- Redis (локально или облако)
-- Supabase аккаунт
-- Доступ к RAWG Proxy (или свой)
+- Redis (локально или в облаке)
+- Аккаунт Supabase с таблицами из раздела выше
+- Доступ к RAWG proxy (используется публичный на Vercel)
 
-### Установка
-
-```bash
-# 1. Клонирование
-cd /workspace
-
-# 2. Установка зависимостей backend
-cd apps/backend
-npm install
-
-# 3. Установка зависимостей frontend
-cd ../frontend
-npm install
-```
-
-### Переменные окружения
-
-#### Backend (`.env`)
-```env
-# Supabase
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=your-anon-key
-SUPABASE_SERVICE_KEY=your-service-role-key
-
-# JWT
-JWT_SECRET=your-super-secret-jwt-key-min-32-chars
-
-# Redis
-REDIS_URL=redis://localhost:6379
-
-# Port
-PORT=3001
-```
-
-#### Frontend (`.env.local`)
-```env
-NEXT_PUBLIC_API_URL=http://localhost:3001
-NEXT_PUBLIC_APP_URL=http://localhost:3000
-```
-
-### Запуск
+### Вариант 1 — локально
 
 ```bash
-# Terminal 1: Backend
-cd apps/backend
-npm run start:dev
+# Установка всех зависимостей (корень + backend + frontend)
+make install
 
-# Terminal 2: Frontend
-cd apps/frontend
-npm run dev
+# Создать backend .env (нужен существующий .env.example — см. примечание выше)
+# и заполнить переменные backend/frontend
+
+# Запуск Redis + frontend + backend разом
+make run
+```
+
+`make run` проверит и при необходимости поднимет Redis, затем запустит frontend и
+backend через `concurrently`.
+
+Вручную (в двух терминалах):
+
+```bash
+# Терминал 1 — backend
+cd apps/backend && npm run start:dev
+
+# Терминал 2 — frontend
+cd apps/frontend && npm run dev
+```
+
+### Вариант 2 — Docker
+
+```bash
+make run-docker      # docker-compose up -d (redis + backend + frontend)
+make logs            # логи всех сервисов
+make stop-docker     # остановить
 ```
 
 ### Проверка
 
 - Frontend: http://localhost:3000
-- Backend: http://localhost:3001
-- Swagger: http://localhost:3001/api/docs
+- Backend:  http://localhost:3001
+- Redis:    localhost:6379
 
 ---
 
-## 📊 Диаграмма последовательности свайпа
+## 🧰 Make-команды
 
-```
-User                    Frontend                Next.js API           Backend               Supabase
- │                         │                        │                     │                     │
- │─── Swipe Right ───────▶│                        │                     │                     │
- │                         │── Add to pending ────▶│                     │                     │
- │                         │                        │                     │                     │
- │                         │◀─── Batch Timer ──────│                     │                     │
- │                         │                        │                     │                     │
- │                         │── POST /batch ──────▶│── POST /batch ────▶│                     │
- │                         │                        │                     │── SELECT actions ─▶│
- │                         │                        │                     │◀────────────────────│
- │                         │                        │                     │── UPSERT action ──▶│
- │                         │                        │                     │◀────────────────────│
- │                         │                        │◀── Success ────────│                     │
- │                         │◀──────────────────────│                     │                     │
- │◀── Animation Complete ──│                        │                     │                     │
-```
+| Команда | Действие |
+|---------|----------|
+| `make install` | Установка зависимостей (root + backend + frontend) |
+| `make run` | Проверка/запуск Redis + frontend + backend (`concurrently`) |
+| `make tunnel` | `localtunnel` на порт 3000 (поддомен `play-pulse`) |
+| `make run-docker` / `make stop-docker` / `make restart-docker` | Управление docker-compose |
+| `make logs` / `make logs-service service=<backend\|frontend\|redis>` | Логи |
+| `make redis-start` / `make redis-stop` | Локальный Redis |
+| `make build` | Сборка backend + frontend |
+| `make clean` | Удаление `dist`, `.next`, `node_modules` |
+| `make test` / `make test-e2e` | Тесты backend (frontend-тесты не настроены) |
+| `make lint` / `make format` | Линт/формат backend |
+| `make env-setup` | Копирование `apps/backend/.env.example` → `.env` |
+| `make health-check` | Пинг backend/frontend/redis |
 
----
+Скрипты `npm`:
 
-## 📝 Заключение
-
-PlayPulse — это полнофункциональная платформа для открытия игр с:
-
-✅ **Двухуровневой proxy-архитектурой** (Next.js API Routes + RAWG Proxy)  
-✅ **Tinder-like свайпами** с batch-обработкой  
-✅ **JWT аутентификацией** с refresh logic  
-✅ **Supabase** для хранения данных  
-✅ **Redis** для кэширования  
-✅ **TypeScript** fullstack  
-✅ **Модульной архитектурой** NestJS  
-
-### Планы развития
-
-- [ ] Интеграция AI для персональных рекомендаций
-- [ ] Расширенная аналитика предпочтений
-- [ ] Социальные функции (друзья, шаринг)
-- [ ] Мобильное приложение
-- [ ] Уведомления о скидках
+- backend: `start:dev`, `start:prod`, `build`, `test`, `test:e2e`, `lint`, `format`.
+- frontend: `dev`, `build`, `start`, `lint`.
 
 ---
 
-**Документация актуальна на:** Декабрь 2024  
-**Версия проекта:** 1.0.0  
-**Контакты:** playpulse@example.com
+## ⚠️ Известные нюансы и техдолг
+
+Зафиксировано по состоянию кода, чтобы документация не вводила в заблуждение:
+
+1. **Swagger не поднят.** В `main.ts` есть `console.log` про доступность Swagger на
+   `/api`, и в контроллерах расставлены декораторы `@Api*`, но `SwaggerModule.setup()`
+   нигде не вызывается — реального UI документации по `/api` нет.
+2. **`POST /auth/logout`** на бэкенде есть, но это «пустышка» (возвращает сообщение,
+   токен не инвалидирует). Фронтенд для выхода его не вызывает — он просто чистит
+   cookie через свой `/api/auth/logout`.
+3. **`/api/recommendations/*`** — legacy route handlers, не используемые страницами;
+   часть ссылается на несуществующие бэкенд-маршруты (`/swipes/popular`,
+   `/swipes/similar`, `/swipes/swipe-action`). Похожие/популярные на бэкенде живут
+   под `/games/similar/:id` и `/games/popular`.
+4. **`/api/swipes` и `/api/games/similar`** не имеют своих route handlers и работают
+   через rewrite из `next.config.ts` напрямую на бэкенд.
+5. **Нет `.env.example`** (см. раздел про переменные окружения).
+6. **Нет SQL-миграций** — схема БД восстановлена по коду и должна быть создана в
+   Supabase вручную (включая unique-ключ `user_game_actions(user_id, game_id, action_type)`).
+7. **`/api/games/genres`** отдаёт **захардкоженный** список жанров, а не данные RAWG.
+8. **Зависимости `recharts`/`zustand`** присутствуют в `package.json`; графики
+   профиля при этом нарисованы кастомно на SVG/CSS внутри `StatsCharts`.
+</content>
